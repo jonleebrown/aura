@@ -63,6 +63,13 @@ class KarmaControlState
              : (control - offThreshold) / (1.0f - offThreshold);
     }
 
+    static float MapPitchRatio(float control)
+    {
+        // Noon is unison; the endpoints span one octave down/up.
+        control = Clamp(control);
+        return std::pow(2.0f, (control - 0.5f) * 2.0f);
+    }
+
     static float MapMix(float control)
     {
         control = Clamp(control);
@@ -158,10 +165,8 @@ class KarmaControlState
             {
                 if (shiftHeld && IsShiftActionControl(control))
                     continue;
-                else if (shiftHeld && IsSecondary(control))
-                    ApplySecondary(control,
-                                   Clamp(inputs[control]) - shiftLatch_[control],
-                                   Clamp(inputs[control]));
+                else if (shiftHeld && IsShiftOnlyControl(control))
+                    continue;
                 else
                 {
                     for (std::size_t channel = 0; channel < 2; ++channel)
@@ -178,12 +183,8 @@ class KarmaControlState
             {
                 if (shiftHeld && IsShiftActionControl(control))
                     continue;
-                else if (shiftHeld && IsSecondary(control))
-                    ApplySecondaryToChannel(channel,
-                                            control,
-                                            Clamp(inputs[control])
-                                                - shiftLatch_[control],
-                                            Clamp(inputs[control]));
+                else if (shiftHeld && IsShiftOnlyControl(control))
+                    continue;
                 else
                     channels_[channel].controls[control] = Clamp(inputs[control]);
             }
@@ -226,7 +227,7 @@ class KarmaControlState
         return value < 0.0f ? 0.0f : value > 1.0f ? 1.0f : value;
     }
 
-    static bool IsSecondary(std::size_t control)
+    static bool IsShiftOnlyControl(std::size_t control)
     {
         return control == Reflect || control == Atmosphere || control == Mix;
     }
@@ -240,70 +241,6 @@ class KarmaControlState
     {
         combinedBase_[0] = channels_[0];
         combinedBase_[1] = channels_[1];
-    }
-
-    void ApplySecondary(std::size_t control,
-                        float delta,
-                        float physicalValue)
-    {
-        for (std::size_t channel = 0; channel < 2; ++channel)
-        {
-            auto& target = channels_[channel];
-            const auto& base = shiftBase_[channel];
-            if (control == Reflect)
-            {
-                if (std::fabs(delta) > 0.02f)
-                {
-                    target.crushMix = physicalValue;
-                    shiftActionTriggeredThisUpdate_ = true;
-                }
-            }
-            else if (control == Atmosphere)
-            {
-                if (std::fabs(delta) > 0.02f)
-                {
-                    target.glitchDuration = physicalValue;
-                    shiftActionTriggeredThisUpdate_ = true;
-                }
-            }
-            else
-            {
-                target.pan = Clamp(base.pan + delta);
-                if (std::fabs(delta) > 0.02f)
-                    shiftActionTriggeredThisUpdate_ = true;
-            }
-        }
-    }
-
-    void ApplySecondaryToChannel(std::size_t channel,
-                                 std::size_t control,
-                                 float delta,
-                                 float physicalValue)
-    {
-        auto& target = channels_[channel];
-        const auto& base = shiftBase_[channel];
-        if (control == Reflect)
-        {
-            if (std::fabs(delta) > 0.02f)
-            {
-                target.crushMix = physicalValue;
-                shiftActionTriggeredThisUpdate_ = true;
-            }
-        }
-        else if (control == Atmosphere)
-        {
-            if (std::fabs(delta) > 0.02f)
-            {
-                target.glitchDuration = physicalValue;
-                shiftActionTriggeredThisUpdate_ = true;
-            }
-        }
-        else
-        {
-            target.pan = Clamp(base.pan + delta);
-            if (std::fabs(delta) > 0.02f)
-                shiftActionTriggeredThisUpdate_ = true;
-        }
     }
 
     Channel channels_[2]{};

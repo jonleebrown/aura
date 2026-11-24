@@ -414,9 +414,9 @@ limitations and supported WAV/media behavior recorded here.
 
 ## v0.2 Goal: Bungee Playback and Overdub Controls
 
-This is a planning goal; no implementation is included yet. The first hardware
-prototype should isolate the playback engine and new control mapping from the
-existing effects.
+The initial firmware prototype is implemented and builds for the STM32H750.
+It isolates Bungee playback from Degrade and Drop Out; hardware sound quality,
+timing, and memory behavior still need evaluation.
 
 ### Initial prototype sequence
 
@@ -427,9 +427,10 @@ clean and deterministic.
 stretcher while retaining Karma's circular buffers, recording, overdub writes,
 erase, loop-duration capture, transport, and channel modes. Bungee is a
 stretch/playback engine, not a replacement for those looper functions.
-3. Keep Start, Length, and Speed mappings as they are. Assign Reflect to Pitch,
-Mix to Input Level, and Atmosphere to Loop Level. Input Level and Loop Level
-have no Shift behavior in this prototype.
+3. Keep Start, Length, and Speed mappings as they are. Assign Reflect to Pitch.
+Input Level and Loop Level are deferred; Mix retains its existing playback
+monitor mix, and Atmosphere is currently unused. The disabled Shift behaviors
+for Reflect, Mix, and Atmosphere are no-ops in this prototype.
 
 ### Bungee integration boundary
 
@@ -444,10 +445,10 @@ and scrubbing; its streaming mode is forward-only. [Bungee API and integration n
 Keep independent L/R Start, Length, Speed, and Pitch settings. A stereo Bungee
 stretcher shares one grain request across its channels, so use one mono
 stretcher state per Karma channel when their playback positions or rates differ.
-Benchmark the two-channel cost on the STM32H750. Keep all scratch buffers
-bounded and avoid allocation in the audio callback. The repository lists Eigen
-and PFFFT dependencies and an MPL-2.0 license; validate the embedded toolchain
-build and license fit before adding it as a firmware dependency. [Bungee repository](https://github.com/bungee-audio-stretch/bungee)
+The current adapter uses bounded input and output scratch buffers. The firmware
+build includes Bungee, Eigen, and PFFFT, and uses C++20. Benchmark the two-channel
+cost and inspect allocation behavior on the STM32H750 before hardware use. Bungee
+is licensed under MPL-2.0. [Bungee repository](https://github.com/bungee-audio-stretch/bungee)
 
 Compare the new engine with the existing one at unity speed and neutral pitch
 before removing the old path. Test Start/Length changes, positive and negative
@@ -464,19 +465,20 @@ first-class parts of the prototype.
 | Warp / Start | Start | Keep current mapping and mode behavior. |
 | Time / Length | Length | Keep current mapping and mode behavior. |
 | Blur / Speed | Speed | Keep current continuous/quantized behavior for the prototype. |
-| Reflect / Degrade | Pitch | Add pitch-independent transposition with unity pitch at the knob's neutral point; define the range through listening. |
-| Mix | Input Level | Set the external-input gain in the record/write path. |
-| Atmosphere / Drop Out | Loop Level | Set the existing loop-return gain in the record/write path. |
+| Reflect / Degrade | Pitch | Implemented as a frequency ratio, with noon at unity and endpoints one octave down/up; range awaits listening. |
+| Mix | Existing monitor mix | Input Level mapping is deferred. |
+| Atmosphere / Drop Out | Unassigned | Loop Level mapping is deferred. |
 
-With Input Level at unity and Loop Level at zero, Reverse should retain the
-current punch-in behavior. Raising Loop Level adds the loop return to the
-write signal; lowering Input Level removes external input. A provisional write
-formula is `input * input_level + loop_return * loop_level`. Decide whether
-the two gains are independent or normalized, because both at unity can add
-correlated signals above full scale. Bungee expects normalized float samples
-and does not clip them, so define a headroom policy before allowing summed
-write levels outside `[-1, 1]`. Preserve the separate hard L-to-L and R-to-R
-routes; no panning control is needed.
+When Input Level and Loop Level are implemented, Input Level at unity and Loop
+Level at zero should retain the current punch-in behavior. Raising Loop Level
+adds the loop return to the write signal; lowering Input Level removes external
+input. A provisional write formula is
+`input * input_level + loop_return * loop_level`. Decide whether the two gains
+are independent or normalized, because both at unity can add correlated signals
+above full scale. Bungee expects normalized float samples and does not clip
+them, so define a headroom policy before allowing summed write levels outside
+`[-1, 1]`. Preserve the separate hard L-to-L and R-to-R routes; no panning
+control is needed.
 
 Mix is currently the live monitoring dry/wet control, so assigning it to
 Input Level displaces that function. Decide where live monitoring Mix belongs

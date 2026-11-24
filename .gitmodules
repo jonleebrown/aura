@@ -1,3 +1,6 @@
 [submodule "lib/Aurora-SDK"]
 	path = lib/Aurora-SDK
 	url = https://github.com/Qu-Bit-Electronix/Aurora-SDK.git
+[submodule "lib/bungee"]
+	path = lib/bungee
+	url = https://github.com/bungee-audio-stretch/bungee.git

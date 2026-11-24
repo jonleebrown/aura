@@ -1,5 +1,6 @@
 #pragma once
 
+#include "aurora/dsp/BungeeVoice.h"
 #include "aurora/dsp/KarmaEffects.h"
 
 #include <cmath>
@@ -25,6 +26,8 @@ class StereoLooper
         float length = 1.0f;
         float regionLength = 1.0f;
         float speed = 1.0f;
+        // Frequency ratio: 1.0 is the recorded pitch.
+        float pitch = 1.0f;
         float mix = 0.0f;
         float pan = 0.0f;
         bool record = false;
@@ -77,6 +80,8 @@ class StereoLooper
         repeatBuffers_[0] = leftRepeatBuffer;
         repeatBuffers_[1] = rightRepeatBuffer;
         repeatBufferCapacity_ = repeatBufferCapacity;
+        if (!voices_[0].Initialize(48000) || !voices_[1].Initialize(48000))
+            return false;
         Clear();
         return true;
     }
@@ -93,6 +98,8 @@ class StereoLooper
         }
         channels_[0] = ChannelState{};
         channels_[1] = ChannelState{};
+        channels_[0].bungeeNeedsReset = true;
+        channels_[1].bungeeNeedsReset = true;
         channels_[0].effects.SetRepeatBuffer(repeatBuffers_[0],
                                              repeatBufferCapacity_);
         channels_[1].effects.SetRepeatBuffer(repeatBuffers_[1],
@@ -116,6 +123,8 @@ class StereoLooper
         legacyLength_ = length;
         channels_[0] = ChannelState{};
         channels_[1] = ChannelState{};
+        channels_[0].bungeeNeedsReset = true;
+        channels_[1].bungeeNeedsReset = true;
         channels_[0].effects.Reset(0x13579BDFU);
         channels_[1].effects.Reset(0x2468ACE1U);
         channels_[0].readJitterRandomState = 0xA341316CU;
@@ -222,12 +231,6 @@ class StereoLooper
         const float leftWetGain = leftMix;
         const float rightDryGain = 1.0f - rightMix;
         const float rightWetGain = rightMix;
-        const float leftPan = Clamp(leftParameters.pan);
-        const float rightPan = Clamp(rightParameters.pan);
-        const float leftPanGain = std::cos(leftPan * halfPi);
-        const float leftRightGain = std::sin(leftPan * halfPi);
-        const float rightPanGain = std::cos(rightPan * halfPi);
-        const float rightRightGain = std::sin(rightPan * halfPi);
         for (std::size_t frame = 0; frame < frameCount; ++frame)
         {
             const float left = ProcessChannel(channels_[0],
@@ -235,15 +238,17 @@ class StereoLooper
                                               inputLeft[frame],
                                               leftParameters,
                                               leftDryGain,
-                                              leftWetGain);
+                                              leftWetGain,
+                                              voices_[0]);
             const float right = ProcessChannel(channels_[1],
                                                rightBuffer_,
                                                inputRight[frame],
                                                rightParameters,
                                                rightDryGain,
-                                               rightWetGain);
-            outputLeft[frame] = left * leftPanGain + right * rightPanGain;
-            outputRight[frame] = left * leftRightGain + right * rightRightGain;
+                                               rightWetGain,
+                                               voices_[1]);
+            outputLeft[frame] = left;
+            outputRight[frame] = right;
         }
     }
 
@@ -316,6 +321,7 @@ class StereoLooper
         bool dirty = false;
         float eraseGain = 1.0f;
         float eraseHoldSample = 0.0f;
+        bool bungeeNeedsReset = true;
         WindowFadePhase windowFadePhase = WindowFadePhase::Idle;
         std::size_t windowFadeSamples = 0;
         std::size_t clearProgress = 0;
@@ -324,7 +330,6 @@ class StereoLooper
         KarmaEffects effects;
     };
 
-    static constexpr float halfPi = 1.57079632679489661923f;
     static constexpr float windowSlewSamples = 240.0f;
     static constexpr float eraseFadeOutSamples = 48.0f;
     static constexpr float eraseFadeInSamples = 144.0f;
@@ -436,7 +441,8 @@ class StereoLooper
                          float input,
                          const ChannelParameters& parameters,
                          float dryGain,
-                         float wetGain)
+                         float wetGain,
+                         BungeeVoice& voice)
     {
         const float targetStart = Clamp(parameters.start)
                                 * static_cast<float>(capacity_);
@@ -451,6 +457,7 @@ class StereoLooper
         {
             state.windowFadePhase = ChannelState::WindowFadePhase::Idle;
             state.windowFadeSamples = 0;
+            state.bungeeNeedsReset = true;
         }
         if (!state.initializedWindow)
         {
@@ -466,6 +473,7 @@ class StereoLooper
             state.currentRegionLength = targetRegionLength;
             if (parameters.finishRecordAtFullWindow)
                 state.phase = 0.0f;
+            state.bungeeNeedsReset = true;
         }
         else if (!state.recording && !startingRecording && !eraseNow)
         {
@@ -574,46 +582,31 @@ class StereoLooper
         float playbackSpeed = parameters.speed;
         if (state.currentLength > 0.0f)
         {
-            const float slippage = Clamp(parameters.slippage);
-            const float readJitter = !state.recording && !eraseNow
-                                   ? AdvanceReadJitter(state, slippage)
-                                   : 0.0f;
-            const float slipOffset = std::sin(state.slipPhase)
-                                   * readSlipMaxSamples * slippage
-                                   + readJitter;
-            const float readPhase = WrapPhase(
-                state.phase + slipOffset / state.currentLength);
-            wet = ReadWindow(buffer, readPhase, state, parameters.speed);
-            if (!state.recording && slippage > 0.0f)
+            if (!state.recording && !eraseNow)
             {
-                state.slipPhase += readSlipPhaseStep;
-                if (state.slipPhase >= 2.0f * 3.14159265358979323846f)
-                    state.slipPhase -= 2.0f * 3.14159265358979323846f;
+                if (state.bungeeNeedsReset)
+                {
+                    voice.Reset(static_cast<double>(state.phase)
+                                    * state.currentLength,
+                                parameters.speed,
+                                parameters.pitch);
+                    state.bungeeNeedsReset = false;
+                }
+                wet = voice.Pop(buffer,
+                                RegionFrameCount(state.currentRegionLength),
+                                state.currentStart,
+                                state.currentLength,
+                                parameters.speed,
+                                parameters.pitch,
+                                ReadWindow(buffer, state.phase, state,
+                                           parameters.speed));
             }
         }
-        if (!state.recording && !eraseNow && state.currentLength > 0.0f)
+        if (state.recording || eraseNow)
         {
-            KarmaEffects::Parameters effectParameters;
-            effectParameters.reflect = parameters.reflect;
-            effectParameters.reflectMix = parameters.reflectMix;
-            effectParameters.atmosphere = parameters.atmosphere;
-            for (std::size_t i = 0;
-                 i < KarmaEffects::DropoutProbabilityCount;
-                 ++i)
-                effectParameters.dropoutProbabilities[i] =
-                    parameters.dropoutProbabilities[i];
-            effectParameters.probabilityModulationDepth =
-                parameters.probabilityModulationDepth;
-            effectParameters.glitchDuration = parameters.glitchDuration;
-            effectParameters.speed = parameters.speed;
-            effectParameters.loopSamples = static_cast<std::size_t>(
-                state.currentLength + 0.5f);
-            const auto effectResult = state.effects.Process(wet, effectParameters);
-            wet = effectResult.sample;
-            playbackSpeed = effectResult.speed;
-        }
-        else
             state.effects.Cancel();
+            state.bungeeNeedsReset = true;
+        }
         if (eraseNow && !wasErasing)
             state.eraseHoldSample = wet;
 
@@ -710,6 +703,7 @@ class StereoLooper
                     state.currentStart = targetStart;
                     state.currentLength = targetLength;
                     state.currentRegionLength = targetRegionLength;
+                    state.bungeeNeedsReset = true;
                     state.windowFadePhase = ChannelState::WindowFadePhase::In;
                     state.windowFadeSamples = 0;
                 }
@@ -847,6 +841,7 @@ class StereoLooper
     bool erasing_ = false;
     bool clearing_ = false;
     bool clearCompleted_ = false;
+    BungeeVoice voices_[2];
 };
 }
 }

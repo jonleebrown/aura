@@ -29,12 +29,9 @@ Hardware hardware;
 constexpr bool usbPersistenceEnabled = false;
 constexpr std::size_t sampleRate = 48000;
 constexpr std::size_t maxLoopSamples = 40U * sampleRate;
-constexpr std::size_t maxRepeatSamples = sampleRate * 2;
 std::size_t workingLoopSamples = 0;
 float loopBufferLeft[maxLoopSamples] DSY_SDRAM_BSS;
 float loopBufferRight[maxLoopSamples] DSY_SDRAM_BSS;
-float repeatBufferLeft[maxRepeatSamples] DSY_SDRAM_BSS;
-float repeatBufferRight[maxRepeatSamples] DSY_SDRAM_BSS;
 aurora::dsp::StereoLooper looper;
 aurora::dsp::KarmaControlState controlState;
 volatile bool recording_status = false;
@@ -114,18 +111,11 @@ LooperParameters MakeLooperParameters(std::size_t channel,
                                controls.controls[ControlState::Blur])
                          : ControlState::MapBlurSpeed(
                                controls.controls[ControlState::Blur]);
-    parameters.mix = ControlState::MapMix(controls.controls[ControlState::Mix]);
-    parameters.pan = controls.pan;
-    parameters.reflect = ControlState::MapDegradeAmount(
+    parameters.pitch = ControlState::MapPitchRatio(
         controls.controls[ControlState::Reflect]);
-    parameters.reflectMix = controls.crushMix;
-    // Reflect controls the paired read-head slip and bit-crush amount.
-    parameters.slippage = parameters.reflect;
-    parameters.atmosphere = controls.controls[ControlState::Atmosphere];
-    for (std::size_t i = 0;
-         i < aurora::dsp::KarmaEffects::DropoutProbabilityCount;
-         ++i)
-        parameters.dropoutProbabilities[i] = parameters.atmosphere * 0.25f;
+    parameters.mix = ControlState::MapMix(controls.controls[ControlState::Mix]);
+    // Degrade and Drop Out remain available in code but are bypassed by this
+    // Bungee playback prototype. Atmosphere has no active mapping yet.
     parameters.windowUpdateMode =
         controlState.GetWindowUpdateMode() == ControlState::WindowUpdateMode::Jump
             ? aurora::dsp::StereoLooper::WindowUpdateMode::Jump
@@ -638,10 +628,7 @@ int main(void)
         || !looper.Initialize(loopBufferLeft,
                               loopBufferRight,
                               maxLoopSamples,
-                              0,
-                              repeatBufferLeft,
-                              repeatBufferRight,
-                              maxRepeatSamples))
+                              0))
     {
         hardware.SetLed(LED_1, 1.0f, 0.0f, 0.0f);
         hardware.WriteLeds();
