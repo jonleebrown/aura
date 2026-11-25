@@ -123,7 +123,7 @@ void TestRecordPlaybackAndWrap()
             "right playback uses its own recorded samples");
 }
 
-void TestUnitySpeedRecordingPreservesEverySample()
+void TestRecordingPreservesEverySampleRegardlessOfPlaybackSpeed()
 {
     constexpr std::size_t capacity = 192000;
     constexpr std::size_t blockSize = 96;
@@ -138,12 +138,12 @@ void TestUnitySpeedRecordingPreservesEverySample()
                               rightBuffer.data(),
                               capacity,
                               0),
-            "looper initializes for long unity-speed recording");
+            "looper initializes for long recording at reverse playback speed");
 
     Parameters left;
     left.length = 1.0f;
     left.regionLength = 1.0f;
-    left.speed = 1.0f;
+    left.speed = -1.0f;
     left.mix = 1.0f;
     left.record = true;
     left.recordFromStart = true;
@@ -171,7 +171,7 @@ void TestUnitySpeedRecordingPreservesEverySample()
     {
         const float expected = static_cast<float>((index % 997) + 1) / 1000.0f;
         Require(leftBuffer[index] == expected && rightBuffer[index] == -expected,
-                "unity-speed recording writes every input sample to its matching frame");
+                "recording writes every input sample regardless of playback speed");
     }
 }
 
@@ -226,6 +226,230 @@ void TestMixWindowAndPan()
             "Shift+Mix pan moves the left channel toward the right output");
     Require(Near(outputRight[0], 20.0f * equalPower - 20.0f),
             "equal-power pan preserves channel gain");
+}
+
+void TestInputAndLoopLevelsRemainIndependent()
+{
+    std::array<float, 8> leftBuffer;
+    std::array<float, 8> rightBuffer;
+    leftBuffer.fill(0.2f);
+    rightBuffer.fill(-0.2f);
+    Looper looper;
+    Require(looper.Initialize(leftBuffer.data(), rightBuffer.data(), 8, 8),
+            "looper initializes for independent input and loop levels");
+    leftBuffer.fill(0.2f);
+    rightBuffer.fill(-0.2f);
+
+    Parameters left;
+    left.length = 1.0f;
+    left.speed = 0.0f;
+    left.inputLevel = 0.75f;
+    left.loopLevel = 0.0f;
+    Parameters right = left;
+    const float inputLeft[] = {0.5f};
+    const float inputRight[] = {-0.5f};
+    float outputLeft[1]{};
+    float outputRight[1]{};
+    Process(looper, inputLeft, inputRight, outputLeft, outputRight, 1, left, right);
+    Require(Near(outputLeft[0], 0.1875f) && Near(outputRight[0], -0.1875f),
+            "Mix sets the live-input level independently with fixed output headroom");
+
+    left.loopLevel = 0.5f;
+    right.loopLevel = 0.5f;
+    Process(looper, inputLeft, inputRight, outputLeft, outputRight, 1, left, right);
+    Require(Near(outputLeft[0], 0.2375f) && Near(outputRight[0], -0.2375f),
+            "raising loop level adds return without scaling input before fixed output gain");
+}
+
+void TestRecordingTapExcludesLoopReturn()
+{
+    std::array<float, 8> leftBuffer;
+    std::array<float, 8> rightBuffer;
+    Looper looper;
+    Require(looper.Initialize(leftBuffer.data(), rightBuffer.data(), 8, 8),
+            "looper initializes for input-only recording tap");
+    leftBuffer.fill(0.1f);
+    rightBuffer.fill(-0.1f);
+
+    Parameters left;
+    left.length = 1.0f;
+    left.speed = 1.0f;
+    left.inputLevel = 0.4f;
+    left.loopLevel = 0.75f;
+    left.record = true;
+    left.recordFromStart = true;
+    Parameters right = left;
+    const float inputLeft[] = {0.5f};
+    const float inputRight[] = {-0.5f};
+    float outputLeft[1]{};
+    float outputRight[1]{};
+    Process(looper, inputLeft, inputRight, outputLeft, outputRight, 1, left, right);
+
+    Require(Near(leftBuffer[0], 0.2f) && Near(rightBuffer[0], -0.2f),
+            "post-Mix recording writes input scaled by Mix, not the loop return");
+    Require(Near(outputLeft[0], 0.1375f) && Near(outputRight[0], -0.1375f),
+            "record monitor sums input and loop return with fixed output headroom");
+
+    left.record = false;
+    right.record = false;
+    left.inputLevel = 0.0f;
+    right.inputLevel = 0.0f;
+    left.loopLevel = 1.0f;
+    right.loopLevel = 1.0f;
+    left.recordFromStart = false;
+    right.recordFromStart = false;
+    const float silence[] = {0.0f};
+    Process(looper, silence, silence, outputLeft, outputRight, 1, left, right);
+    Require(Near(outputLeft[0], 0.1f) && Near(outputRight[0], -0.1f),
+            "unity playback returns the recorded post-Mix sample at half output gain");
+}
+
+void TestFirstRecordingFinalizesAndPlaysCapturedWindow()
+{
+    constexpr std::size_t capacity = 1024;
+    constexpr std::size_t captureFrames = 480;
+    std::array<float, capacity> leftBuffer{};
+    std::array<float, capacity> rightBuffer{};
+    Looper looper;
+    Require(looper.Initialize(leftBuffer.data(),
+                              rightBuffer.data(),
+                              capacity,
+                              0),
+            "looper initializes with an empty loop");
+
+    Parameters left;
+    left.length = 1.0f;
+    left.regionLength = 1.0f;
+    left.speed = 1.0f;
+    left.inputLevel = 1.0f;
+    left.loopLevel = 0.0f;
+    left.record = true;
+    left.recordFromStart = true;
+    Parameters right = left;
+    std::array<float, 96> inputLeft{};
+    std::array<float, 96> inputRight{};
+    std::array<float, 96> outputLeft{};
+    std::array<float, 96> outputRight{};
+
+    for (std::size_t offset = 0; offset < captureFrames; offset += inputLeft.size())
+    {
+        for (std::size_t frame = 0; frame < inputLeft.size(); ++frame)
+        {
+            const float sample = static_cast<float>(offset + frame + 1) / 1000.0f;
+            inputLeft[frame] = sample;
+            inputRight[frame] = -sample;
+        }
+        Process(looper,
+                inputLeft.data(),
+                inputRight.data(),
+                outputLeft.data(),
+                outputRight.data(),
+                inputLeft.size(),
+                left,
+                right);
+    }
+
+    for (std::size_t index = 0; index < captureFrames; ++index)
+    {
+        const float expected = static_cast<float>(index + 1) / 1000.0f;
+        Require(Near(leftBuffer[index], expected)
+                    && Near(rightBuffer[index], -expected),
+                "first recording captures sequential input samples without alteration");
+    }
+
+    left.record = false;
+    right.record = false;
+    left.length = static_cast<float>(captureFrames)
+                / static_cast<float>(capacity);
+    right.length = left.length;
+    left.regionLength = left.length;
+    right.regionLength = left.length;
+    left.inputLevel = 0.0f;
+    right.inputLevel = 0.0f;
+    left.loopLevel = 1.0f;
+    right.loopLevel = 1.0f;
+    left.finishRecordAtFullWindow = true;
+    right.finishRecordAtFullWindow = true;
+    inputLeft.fill(0.0f);
+    inputRight.fill(0.0f);
+    Process(looper,
+            inputLeft.data(),
+            inputRight.data(),
+            outputLeft.data(),
+            outputRight.data(),
+            3,
+            left,
+            right);
+
+    for (std::size_t frame = 0; frame < 3; ++frame)
+    {
+        const float expected = static_cast<float>(frame + 1) / 2000.0f;
+        Require(Near(outputLeft[frame], expected)
+                    && Near(outputRight[frame], -expected),
+                "finalized first recording plays from buffer index zero");
+    }
+}
+
+void TestStoppedPlaybackDoesNotUseBungee()
+{
+    std::array<float, 8> leftBuffer;
+    std::array<float, 8> rightBuffer;
+    leftBuffer.fill(0.2f);
+    rightBuffer.fill(-0.2f);
+    Looper looper;
+    Require(looper.Initialize(leftBuffer.data(), rightBuffer.data(), 8, 8),
+            "looper initializes for stopped playback");
+    leftBuffer.fill(0.2f);
+    rightBuffer.fill(-0.2f);
+
+    Parameters left;
+    left.length = 1.0f;
+    left.speed = 0.0f;
+    left.pitch = 2.0f;
+    left.inputLevel = 0.5f;
+    left.loopLevel = 0.5f;
+    Parameters right = left;
+    const float inputLeft[] = {0.5f, 0.5f, 0.5f, 0.5f};
+    const float inputRight[] = {-0.5f, -0.5f, -0.5f, -0.5f};
+    float outputLeft[4]{};
+    float outputRight[4]{};
+    Process(looper, inputLeft, inputRight, outputLeft, outputRight, 4, left, right);
+
+    for (std::size_t frame = 0; frame < 4; ++frame)
+        Require(Near(outputLeft[frame], 0.175f)
+                    && Near(outputRight[frame], -0.175f),
+                "zero speed holds the direct loop sample without granular processing");
+}
+
+void TestMutedLoopDoesNotRunGranularPlayback()
+{
+    std::array<float, 8> leftBuffer;
+    std::array<float, 8> rightBuffer;
+    leftBuffer.fill(0.2f);
+    rightBuffer.fill(-0.2f);
+    Looper looper;
+    Require(looper.Initialize(leftBuffer.data(), rightBuffer.data(), 8, 8),
+            "looper initializes for muted granular playback");
+    leftBuffer.fill(0.2f);
+    rightBuffer.fill(-0.2f);
+
+    Parameters left;
+    left.length = 1.0f;
+    left.speed = 0.5f;
+    left.pitch = 2.0f;
+    left.inputLevel = 0.5f;
+    left.loopLevel = 0.0f;
+    Parameters right = left;
+    const float inputLeft[] = {0.5f, 0.5f};
+    const float inputRight[] = {-0.5f, -0.5f};
+    float outputLeft[2]{};
+    float outputRight[2]{};
+    Process(looper, inputLeft, inputRight, outputLeft, outputRight, 2, left, right);
+
+    Require(Near(outputLeft[0], 0.125f) && Near(outputLeft[1], 0.125f)
+                && Near(outputRight[0], -0.125f)
+                && Near(outputRight[1], -0.125f),
+            "muting loop return leaves live input clean at granular speed and pitch");
 }
 
 void TestLoopWindowWrapsAcrossBufferEnd()
@@ -308,17 +532,19 @@ void TestZeroSpeedRecordAndErase()
     left.length = 1.0f;
     left.speed = 0.0f;
     left.record = true;
+    left.recordFromStart = true;
     Parameters right = left;
     right.pan = 1.0f;
     Process(looper, source, source, outputLeft, outputRight, 4, left, right);
-    Require(Near(leftBuffer[0], 4.0f) && Near(leftBuffer[1], 0.0f),
-            "zero-speed recording repeatedly overwrites one sample");
+    Require(Near(leftBuffer[0], 1.0f) && Near(leftBuffer[1], 2.0f)
+                && Near(leftBuffer[2], 3.0f) && Near(leftBuffer[3], 4.0f),
+            "zero playback speed does not alter sequential recording into the buffer");
     left.record = false;
     right.record = false;
     left.mix = 1.0f;
     right.mix = 1.0f;
     Process(looper, source, source, outputLeft, outputRight, 2, left, right);
-    Require(Near(outputLeft[0], 4.0f) && Near(outputLeft[1], 4.0f),
+    Require(Near(outputLeft[0], 1.0f) && Near(outputLeft[1], 1.0f),
             "zero-speed playback holds one sample");
 
     left.speed = 1.0f;
@@ -461,6 +687,10 @@ void TestReversePlaybackAndControlCurves()
                 && Near(Controls::MapBlurSpeed(0.75f), 1.0f)
                 && Near(Controls::MapBlurSpeed(1.0f), 2.0f),
             "Continuous Blur speed centers zero and places unity at quarter turns");
+    Require(Near(Controls::MapPitchRatio(0.0f), 0.5f)
+                && Near(Controls::MapPitchRatio(0.5f), 1.0f)
+                && Near(Controls::MapPitchRatio(1.0f), 2.0f),
+            "Reflect maps one octave down through unison to one octave up");
 }
 
 void TestSeamCrossfadeDoesNotCreatePeakBoost()
@@ -1030,14 +1260,19 @@ int main()
 {
     TestInitializationAndValidation();
     TestRecordPlaybackAndWrap();
-    TestUnitySpeedRecordingPreservesEverySample();
+    TestRecordingPreservesEverySampleRegardlessOfPlaybackSpeed();
+    TestInputAndLoopLevelsRemainIndependent();
+    TestRecordingTapExcludesLoopReturn();
+    TestFirstRecordingFinalizesAndPlaysCapturedWindow();
+    TestStoppedPlaybackDoesNotUseBungee();
+    TestMutedLoopDoesNotRunGranularPlayback();
+    TestReversePlaybackAndControlCurves();
     TestMixWindowAndPan();
     TestLoopWindowWrapsAcrossBufferEnd();
     TestFullLengthWindowWrapsWithinWorkingLoop();
     TestZeroSpeedRecordAndErase();
     TestModeSpecificRecording();
     TestEraseOutputFade();
-    TestReversePlaybackAndControlCurves();
     TestSeamCrossfadeDoesNotCreatePeakBoost();
     TestDegradeIsOptIn();
     TestAtmosphereIsBypassedAndDeterministic();

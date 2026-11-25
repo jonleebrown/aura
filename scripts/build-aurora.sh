@@ -4,6 +4,8 @@ set -euo pipefail
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 aurora_sdk_dir="${AURORA_SDK_DIR:-"$repo_root/lib/Aurora-SDK"}"
 gcc_path="${GCC_PATH:-/Library/DaisyToolchain/0.1.2/arm/bin}"
+build_dir="${BUILD_DIR:-build}"
+bungee_bypass="${BUNGEE_BYPASS:-0}"
 
 if [[ ! -f "$aurora_sdk_dir/include/aurora.h" \
     || ! -f "$aurora_sdk_dir/libs/libDaisy/core/Makefile" \
@@ -26,4 +28,6 @@ fi
 
 exec make -C "$repo_root" aurora \
     "AURORA_SDK_DIR=$aurora_sdk_dir" \
-    "GCC_PATH=$gcc_path"
+    "GCC_PATH=$gcc_path" \
+    "BUILD_DIR=$build_dir" \
+    "BUNGEE_BYPASS=$bungee_bypass"

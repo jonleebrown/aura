@@ -29,21 +29,35 @@ The regular build/flash script builds and flashes the current Karma firmware:
 ./scripts/flash-aurora-dfu.sh
 ```
 
+To build a diagnostic image that plays the recorded buffer sequentially,
+loop-only, bypassing Bungee, interpolation, and the moving read head, run:
+
+```sh
+./scripts/build-aurora-direct-buffer-test.sh
+```
+
+The image is `firmware/build-direct-buffer-test/Karma.bin`, separate from the
+normal build output. It outputs one stored buffer sample per output frame;
+Blur, Reflect, and live input do not affect playback. It is build-only and
+does not flash the module.
+
 The default firmware initializes SDRAM and clears two 40-second buffers. It
 starts in **LR** mode with no loop region. Playback is silent until a loop is
 explicitly recorded. The first **Reverse** recording (button or gate) on an
 empty buffer records from index zero and sets the loop length to the hold
 duration. Releasing Reverse starts playback of that loop. Once a loop exists,
-Reverse overdubs at the playhead and stays within the active playback window;
-each wrap overwrites that same window again. Hold **Shift+Reverse** to replace an
-existing loop with a new recording from index zero; its duration is the hold
-time. You can press Shift before or after Reverse. Hold **Freeze**
-(or its gate) to erase progressively under the playback head. Overdub and
-Freeze latch each channel's current playback window and speed when the control
-is pressed, then follow that setting for the duration of the hold. Later
-changes to Start, Length, or Speed affect playback of the resulting loop
-segment. In LR mode both channels begin and end together, with each channel
-using its own latched settings. Input routing is direct: L records to the L
+Reverse overdubs from the playhead, writing one input sample per frame in
+forward buffer order, regardless of Blur. Playback speed and pitch affect only
+the loop read path (direct reader at unity, Bungee otherwise); they never alter
+the live-input route or recording write rate. The write cursor wraps within
+the active playback window. Hold **Shift+Reverse** to replace an existing loop
+with a new recording from index zero; its duration is the hold time. You can
+press Shift before or after Reverse. Hold **Freeze**
+(or its gate) to erase progressively under the playback head. Overdub latches
+each channel's current write window; Freeze latches its erase window and speed.
+Later changes to Start, Length, or Speed affect playback of the resulting loop
+segment, not its recorded samples. In LR mode both channels begin and end
+together, with each channel using its own latched window. Input routing is direct: L records to the L
 buffer and R to the R buffer. No audio-level or jack-presence heuristic is
 used.
 The selected mode gates recording and erasing: **L** records/erases only
@@ -54,21 +68,30 @@ stereo playback and output remain available in every mode.
 The six knob/CV pairs are combined in software as `clamp(knob + CV, 0, 1)`;
 Aurora's knob and CV accessors are independent. Warp controls loop start, Time
 controls loop length from 0 to 100% of the current working-loop duration, Blur
-controls playback speed/direction (including a zero-speed deadband), and Mix
-controls a linear dry/wet blend that cannot boost correlated dry and loop
-signals. Mix's first and last 1% of travel snap to exact dry and wet endpoints.
-Time uses a squared curve over the current working-loop duration.
+controls Bungee playback speed/direction, and Reflect controls Bungee pitch
+independently. Blur maps linearly from -2x at minimum through 0x at noon to
++2x at maximum; approximately 9 and 3 o'clock are -1x and +1x. Reflect maps
+from 0.5x at minimum through 1x at noon to 2x at maximum. Mix
+controls input level and Atmosphere controls loop-return level. The Bungee
+adapter uses the library's default synthesis hop for its recommended audio
+quality. Recording captures the input after the Mix level is applied; loop
+playback is a separate return and is never written back into the recording.
+The output sums the independently controlled live-input and loop-return paths,
+then applies a fixed 0.5 output gain (6 dB headroom). Time uses a squared curve
+over the current working-loop duration.
+At zero loop level, loop rendering is skipped entirely, leaving the live input
+path independent of Bungee processing. At zero speed the loop holds its
+current sample using the direct reader.
 
 ### Clean default setup
 
 For a clean, full-loop reference, leave CV inputs unpatched and set Start fully
-counter-clockwise, Length fully clockwise, Blur/Speed near `+1×` (about 3
-o'clock in Continuous mode), and Mix fully clockwise. Set Degrade (Reflect) and
-Drop Out (Atmosphere) fully counter-clockwise. At zero, their Shift-controlled
-wet mix and event duration do not enable either effect. Shift alone should not
-change this sound. This setup should record and play back a loop close to the
-input; the normal control values are smoothed over about 20 ms to prevent ADC
-steps from modulating the read window or speed.
+counter-clockwise, Length fully clockwise, Blur/Speed near `+1x` (about 3
+o'clock in Continuous mode), Reflect/Pitch at noon (`1x`), Mix fully clockwise,
+and Atmosphere fully counter-clockwise. This bypasses time/pitch changes and
+Drop Out. This setup should record and play back a loop close to the input; the
+normal control values are smoothed over about 20 ms to prevent ADC steps from
+modulating the read window, speed, or pitch.
 
 Holding Shift+Reverse records from buffer index zero at 1x and captures a new
 working-loop duration. If Shift is released first, ordinary
@@ -98,13 +121,6 @@ control speed normally. Continuous mode ranges from `-2×` at minimum through
 3 o'clock. Quantized mode steps through `-2, -1.5, -1.25, -1, -0.5, -0.25,
 0.01, 0.25, 0.5, 1, 1.25, 1.5, 2×` across the knob travel.
 
-Degrade (the Reflect control) combines smooth read-head slip, controlled
-random read-head jitter, soft overdrive, and 16-to-2-bit quantization on loop
-playback. Both the jitter amount and bit-depth reduction increase continuously
-with the Degrade knob. Its bottom 2% is a hard bypass to absorb small ADC
-offsets at the knob stop. Hold Shift and use the same control to set its wet/dry
-blend, which defaults to 100% wet. Shift+Degrade changes the blend only after
-you move the knob; pressing Shift alone leaves it unchanged.
 Drop Out (the Atmosphere
 control) schedules volume cuts, sample-rate reduction, white or pink noise,
 and short repeat/stutter events. Four slow
@@ -140,39 +156,27 @@ operation had run, which depended on USB being reported ready. Thus an empty
 drive or Freeze LED alone could not show whether logging was attempted or why
 it failed. The current build avoids that USB activity entirely.
 
-With Reflect bypassed, the clean DSP path contains no intentional saturation
-or bit crushing. The previous equal-power dry/wet and seam blends could add up
-to 3 dB when their signals
-were correlated, so the clean default now uses linear blends. This addresses a
-specific possible source of overdrive, but the hardware crackle is not yet
-confirmed fixed. The latest hardware report says pass-through remains fine,
-but loop playback is still louder and "squelchy." The latest report adds that
-full-wet Mix sounds too loud, while a Mix position around 2 o'clock seems less
-squelchy; the cause remains unknown. No output attenuation has been added
-pending more level-matched hardware testing, since the user also likes the
-possibility of intentionally overdriving the sound. This character is not
-enabled intentionally; keep Reflect's blend at zero and Atmosphere fully
-counter-clockwise to hear the clean path. Root-cause diagnosis is deferred
-until after playback behavior is stable. A more recent observation isolates
-the crackles to loop playback: the analog oscillator passes cleanly, and the
-crackles recur at the same recorded positions across takes. The recording-head
-write position was corrected to advance in sample units using double
-precision, and a regression test checks every sample in a four-second capture.
-The corrected firmware was reported clean on hardware.
+At unity speed and pitch, playback uses a direct interpolated read. Other
+speed/pitch combinations use Bungee's granular stretcher. Its synthesis-hop
+adjustment is set to the library default because Bungee documents non-default
+adjustments as potentially reducing audio quality. The earlier recording
+crackles were traced to write-position precision and are confirmed fixed on
+hardware. If Bungee playback still sounds distorted, compare at Blur near +1x
+and Reflect at noon first, then change one control at a time; speed/pitch
+stretching can produce audible artifacts away from unity.
 
 Press and release **Shift** to cycle modes, regardless of how long it is held.
 If a Shift secondary control, Shift+Reverse recording, or Shift+Freeze full
 erase is engaged during the hold, its function runs and the channel mode does
 not change. The firmware starts in LR to retain Phase 1 stereo behavior; the
 cycle is LR → L → R → LR. LED 1 green indicates L, LED 4 blue indicates R, and
-both indicate LR. Hold Shift with Mix to pan; Shift+Reverse records at 1x from
-the start of the buffer and sets the working-loop duration to the held duration
-(up to 40 seconds).
+both indicate LR. Shift+Reverse records at 1x from the start of the buffer and
+sets the working-loop duration to the held duration (up to 40 seconds).
 Shift+Freeze on the button starts a bounded, incremental full-buffer erase;
 the loop component is cut immediately, while any dry mix remains audible. The
 full erase clears both channels, stops playback, and removes pending loop-end
-LED flashes; the gate alone does not trigger a full erase. Shift+Degrade sets
-the degradation wet/dry blend, and Shift+Drop Out sets the dropout duration ratio. The Reverse
+LED flashes; the gate alone does not trigger a full erase. Shift+Drop Out sets
+the dropout duration ratio. The Reverse
 LED is red only while recording; Freeze indicates erase activity only, blue
 while progressively erasing and magenta during a full erase. Neither LED
 indicates USB or persistence status. Input is monitored at unity while

@@ -17,16 +17,22 @@ namespace dsp
 class BungeeVoice
 {
   public:
-    // At 48 kHz and a -1 synthesis-hop adjustment, Basic requests at most
-    // 8193 input frames for its supported pitch range.
-    static constexpr std::size_t MaxInputFramesAt48k = 8193;
+    // At 48 kHz and Bungee's default synthesis hop, Basic requests at most
+    // 16385 input frames for its supported pitch range.
+    static constexpr std::size_t MaxInputFramesAt48k = 16385;
 
     bool Initialize(int sampleRate,
                     float* inputScratch = nullptr,
                     std::size_t inputScratchCapacity = 0)
     {
+#if defined(KARMA_DIRECT_BUFFER_TEST)
+        (void)sampleRate;
+        (void)inputScratch;
+        (void)inputScratchCapacity;
+        return true;
+#else
         stretcher_ = new (std::nothrow) Bungee::Stretcher<Bungee::Basic>(
-            {sampleRate, sampleRate}, 1, -1);
+            {sampleRate, sampleRate}, 1);
         if (stretcher_ == nullptr)
             return false;
         inputCapacity_ = static_cast<std::size_t>(stretcher_->maxInputFrameCount());
@@ -39,6 +45,7 @@ class BungeeVoice
             ownsInput_ = true;
         }
         return input_ != nullptr;
+#endif
     }
 
     void Reset(double position, float speed, float pitch)
@@ -150,7 +157,18 @@ class BungeeVoice
             return false;
         }
         if (output.frameCount < 0
-            || static_cast<std::size_t>(output.frameCount) > fifoCapacity_ - fifoCount_)
+            || static_cast<std::size_t>(output.frameCount) > fifoCapacity_)
+            return false;
+        for (int i = 0; i < output.frameCount; ++i)
+            if (!std::isfinite(output.data[i]))
+            {
+                fallbackFramesRemaining_ =
+                    static_cast<std::size_t>(output.frameCount);
+                stretcher_->next(request_);
+                request_.reset = false;
+                return false;
+            }
+        if (static_cast<std::size_t>(output.frameCount) > fifoCapacity_ - fifoCount_)
             return false;
         for (int i = 0; i < output.frameCount; ++i)
         {

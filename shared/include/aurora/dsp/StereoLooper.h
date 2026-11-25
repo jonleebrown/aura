@@ -14,6 +14,8 @@ namespace dsp
 class StereoLooper
 {
   public:
+    static constexpr float inputLoopOutputGain = 0.5f;
+
     enum class WindowUpdateMode
     {
         Smooth,
@@ -317,9 +319,9 @@ class StereoLooper
         float phase = 0.0f;
         float slipPhase = 0.0f;
         float recordStartPhase = 0.0f;
-        float recordSpeed = 1.0f;
         float eraseSpeed = 1.0f;
         double erasePosition = 0.0;
+        double diagnosticReadPosition = 0.0;
         uint32_t readJitterRandomState = 0xA341316CU;
         std::size_t readJitterSamplesRemaining = 0;
         float readJitterOffset = 0.0f;
@@ -547,16 +549,14 @@ class StereoLooper
             state.recording = false;
             state.erased = false;
             clearing_ = true;
-            return input * inputGain;
+            return input * inputGain
+                 * (useInputLoopLevels ? inputLoopOutputGain : 1.0f);
         }
 
         if (parameters.record != state.recording)
         {
             if (parameters.record)
             {
-                // A held overdub uses the speed that was selected when the
-                // button went down. Both stereo channels latch independently.
-                state.recordSpeed = parameters.speed;
                 state.recordStartPhase = parameters.recordFromStart ? 0.0f : state.phase;
                 state.writePosition = static_cast<double>(state.recordStartPhase)
                                     * state.currentLength;
@@ -570,6 +570,7 @@ class StereoLooper
                             ? 0.0f
                             : static_cast<float>(state.writePosition
                                                  / state.currentLength);
+                state.diagnosticReadPosition = 0.0;
                 state.recordingFromStart = false;
                 state.playbackFadeRemaining = loopPlaybackFadeSamples;
             }
@@ -601,6 +602,7 @@ class StereoLooper
         recording_ = recording_ || state.recording;
         erasing_ = erasing_ || eraseNow;
 
+        const bool loopMuted = loopGain <= 0.0f;
         float wet = 0.0f;
         const float playbackSpeed = parameters.speed;
         float directRead = 0.0f;
@@ -609,21 +611,42 @@ class StereoLooper
         {
             if (state.recording)
             {
-                wet = Read(buffer,
-                           static_cast<float>(static_cast<double>(state.currentStart)
-                                             + state.writePosition),
-                           state.currentRegionLength);
+                if (!loopMuted)
+                    wet = Read(buffer,
+                               static_cast<float>(
+                                   static_cast<double>(state.currentStart)
+                                   + state.writePosition),
+                               state.currentRegionLength);
             }
-            else if (!eraseNow)
+            else if (!eraseNow && !loopMuted)
             {
+#if defined(KARMA_DIRECT_BUFFER_TEST)
+                const double diagnosticLength =
+                    static_cast<double>(RegionFrameCount(
+                        state.currentLength));
+                const double diagnosticPosition = WrapPosition(
+                    state.diagnosticReadPosition,
+                    diagnosticLength);
+                const auto diagnosticIndex = static_cast<std::size_t>(
+                    WrapPosition(static_cast<double>(state.currentStart)
+                                     + diagnosticPosition,
+                                 static_cast<double>(RegionFrameCount(
+                                     state.currentRegionLength))));
+                directRead = buffer[diagnosticIndex];
+                wet = directRead;
+                state.diagnosticReadPosition = WrapPosition(
+                    state.diagnosticReadPosition + 1.0,
+                    diagnosticLength);
+#else
                 directRead = ReadWindow(buffer,
                                         state.phase,
                                         state,
                                         playbackSpeed);
-                const bool unityPlayback =
-                    std::fabs(parameters.speed - 1.0f) <= 0.01f
-                    && std::fabs(parameters.pitch - 1.0f) <= 0.005f;
-                if (unityPlayback)
+                const bool directPlayback =
+                    std::fabs(parameters.speed) <= 0.0001f
+                    || (std::fabs(parameters.speed - 1.0f) <= 0.01f
+                        && std::fabs(parameters.pitch - 1.0f) <= 0.005f);
+                if (directPlayback)
                 {
                     wet = directRead;
                     state.bungeeNeedsReset = true;
@@ -649,9 +672,10 @@ class StereoLooper
                                     parameters.pitch,
                                     directRead);
                 }
+#endif
             }
         }
-        if (state.recording || eraseNow)
+        if (state.recording || eraseNow || loopMuted)
         {
             state.effects.Cancel();
             state.bungeeNeedsReset = true;
@@ -727,23 +751,17 @@ class StereoLooper
                                         : input;
                 buffer[index] = writeSample;
                 MarkDirty(state, index, index + 1);
-                const float speed = state.recordSpeed;
-                if (speed != 0.0f)
+                const double next = state.writePosition + 1.0;
+                const double loopLength =
+                    static_cast<double>(state.currentLength);
+                if (next >= loopLength)
                 {
-                    const double next = state.writePosition + speed;
-                    const double loopLength =
-                        static_cast<double>(state.currentLength);
-                    if ((speed > 0.0f && next >= loopLength)
-                        || (speed < 0.0f && next < 0.0))
-                    {
-                        state.playbackWrapped = true;
-                        state.loopEnded = true;
-                    }
-                    state.writePosition = WrapPosition(next, loopLength);
-
-                    state.phase = static_cast<float>(state.writePosition
-                                                     / loopLength);
+                    state.playbackWrapped = true;
+                    state.loopEnded = true;
                 }
+                state.writePosition = WrapPosition(next, loopLength);
+                state.phase = static_cast<float>(state.writePosition
+                                                 / loopLength);
             }
             else
                 AdvancePlayback(state, playbackSpeed);
@@ -752,9 +770,14 @@ class StereoLooper
         if (state.recording)
         {
             state.erased = false;
+#if defined(KARMA_DIRECT_BUFFER_TEST)
+            return 0.0f;
+#else
             return useInputLoopLevels
-                 ? CombineLevels(input, wet, inputGain, loopGain)
+                 ? (input * inputGain + wet * loopGain)
+                       * inputLoopOutputGain
                  : input;
+#endif
         }
         state.erased = eraseNow;
 
@@ -781,22 +804,14 @@ class StereoLooper
                 }
             }
         }
-        if (useInputLoopLevels)
-            return CombineLevels(input,
-                                 wetOutput,
-                                 inputGain,
-                                 loopGain);
-        return input * inputGain + wetOutput * loopGain;
-    }
-
-    static float CombineLevels(float input,
-                               float loop,
-                               float inputGain,
-                               float loopGain)
-    {
-        const float gainSum = inputGain + loopGain;
-        const float headroom = gainSum > 1.0f ? 1.0f / gainSum : 1.0f;
-        return (input * inputGain + loop * loopGain) * headroom;
+#if defined(KARMA_DIRECT_BUFFER_TEST)
+        const float output = wetOutput * loopGain;
+#else
+        const float output = input * inputGain + wetOutput * loopGain;
+#endif
+        return useInputLoopLevels
+             ? output * inputLoopOutputGain
+             : output;
     }
 
     static void AdvancePlayback(ChannelState& state, float speed)

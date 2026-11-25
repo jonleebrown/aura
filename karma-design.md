@@ -120,12 +120,12 @@ region: if start plus length passes its end, playback wraps to the region's
 beginning rather than reading the unused remainder of the backing buffer.
 During an overdub, the write cursor follows the playback phase and wraps
 directly to the beginning of the active window, without skipping a seam region.
-It repeatedly overwrites that same section of the existing loop. On
-record or Freeze press, each channel latches its current window and speed; that
-configuration remains fixed for the hold. In LR mode both channels start and
-stop on the same audio frames while traversing their independently latched
-windows at their respective speeds. Changing controls after release changes
-playback of the written or erased segment without changing the segment itself.
+It writes one input sample per frame, independent of Blur playback speed, and
+repeatedly overwrites that same section of the existing loop. On record press,
+each channel latches its write window; on Freeze press, it latches its erase
+window and speed. In LR mode both channels start and stop on the same audio
+frames while using their independently latched windows. Changing playback
+controls does not change the recorded samples.
 
 Each channel's restart pulse is independent of the steady mode indicators:
 LED 2 flashes green at an L loop restart, and LED 3 flashes blue at an R loop
@@ -294,9 +294,9 @@ wraparound/seam behavior remain to be tested explicitly.
 * Add L, R, and LR mode state, Shift tap/hold gesture recognition, and
   per-channel parameter storage.
 * Implement direct L-to-L and R-to-R recording, overwrite recording on
-  Reverse, and erase on Freeze. At `0.0x` speed, keep the record head fixed
-  and overwrite its one sample for each incoming frame; clicks are acceptable
-  in this first pass.
+  Reverse, and erase on Freeze. Recording writes one input sample per frame
+  regardless of Blur playback speed, preserving sequential audio for playback
+  and later resampling.
 * Add Warp loop-start positioning, Time loop length, Blur speed/direction,
   Mix, and the specified stop-speed deadband. Slew or crossfade read-window
   changes where needed to prevent unwanted clicks.
@@ -339,7 +339,7 @@ unresolved clean-path artifact, not evidence that the effects are working as
 intended.
 
 **Exit check:** L, R, and LR recording/playback behaviors, control ranges,
-Shift gestures, and zero-speed recording match the design; changes between
+Shift gestures, and speed-independent recording match the design; changes between
 loop windows behave predictably. The user reports loop length and erase are
 working well. Playback character remains an open hardware observation and is
 deferred until after Phase 3 effects and Phase 4 loop saving; it is not
@@ -446,10 +446,12 @@ and scrubbing; its streaming mode is forward-only. [Bungee API and integration n
 Keep independent L/R Start, Length, Speed, and Pitch settings. A stereo Bungee
 stretcher shares one grain request across its channels, so use one mono
 stretcher state per Karma channel when their playback positions or rates differ.
-The current adapter uses bounded input and output scratch buffers. The firmware
-build includes Bungee, Eigen, and PFFFT, and uses C++20. Benchmark the two-channel
-cost and inspect allocation behavior on the STM32H750 before hardware use. Bungee
-is licensed under MPL-2.0. [Bungee repository](https://github.com/bungee-audio-stretch/bungee)
+The current adapter uses bounded input and output scratch buffers and the
+library's default synthesis-hop adjustment. Bungee documents non-default hop
+adjustments as potentially reducing audio quality. The firmware build includes
+Bungee, Eigen, and PFFFT, and uses C++20. Benchmark the two-channel cost and
+inspect allocation behavior on the STM32H750 before hardware use. Bungee is
+licensed under MPL-2.0. [Bungee repository](https://github.com/bungee-audio-stretch/bungee)
 
 Compare the new engine with the existing one at unity speed and neutral pitch
 before removing the old path. Test Start/Length changes, positive and negative
@@ -467,19 +469,31 @@ first-class parts of the prototype.
 | Time / Length | Length | Keep current mapping and mode behavior. |
 | Blur / Speed | Speed | Keep current continuous/quantized behavior for the prototype. |
 | Reflect / Degrade | Pitch | Passed to Bungee as an independent frequency ratio. At unity speed and pitch, playback uses the direct reader. |
-| Mix | Input Level | Controls live input and the input-only recording tap. No Shift function. |
+| Mix | Input Level | Controls live input and the post-Mix recording tap. No Shift function. |
 | Atmosphere / Drop Out | Loop Level | Controls only the loop return to the output mixer. No Shift function. |
 
-The monitor mixer computes `input * input_level + loop * loop_level`, scaling
-both gains proportionally only when their sum exceeds unity. The recording
-tap writes only `input * input_level`; Loop Level cannot alter recorded
-samples. At either physical level knob's minimum, its source is muted in every
-side mode. Elsewhere in LR mode, both controls apply offsets to the saved
-channel levels. Preserve the separate hard L-to-L and R-to-R routes.
+The recording tap is post-Mix: it writes only `input * input_level`; Loop Level
+cannot alter recorded samples. This is the current choice for the initial
+prototype. Revisit the tap position if the resampling workflow requires a
+different capture point. The monitor mixer sums
+`input * input_level + loop * loop_level`, then applies a fixed `0.5` output
+gain (6 dB headroom). This keeps the two faders independent and gives each a
+maximum normalized gain of 1.0, while reducing the maximum overall output.
+There is no dynamic limiter. At either physical level knob's minimum, its
+source is muted in every side mode. Elsewhere in LR mode, both controls apply
+offsets to the saved channel levels. Preserve the separate hard L-to-L and
+R-to-R routes.
 
 After recording, loop return fades from the direct read into Bungee over 25 ms.
 The adapter prerolls the stretcher and discards invalid startup chunks so the
 first audible granular samples align with the requested read position.
+
+For hardware diagnosis, `scripts/build-aurora-direct-buffer-test.sh` creates a
+separate firmware image that plays the recorded buffer sequentially, one stored
+sample per output frame. It bypasses Bungee, interpolation, the moving read
+head, and live-input output. If this image is distorted, inspect the captured
+buffer/input path; if clean, compare against normal firmware to isolate the
+native read-head and Bungee playback paths.
 
 ### Deferred until the baseline works
 
