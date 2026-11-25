@@ -27,6 +27,7 @@ Hardware hardware;
 // USB loop persistence is parked for later experimentation; keep all USB
 // storage access disabled in the normal firmware.
 constexpr bool usbPersistenceEnabled = false;
+constexpr bool usbErrorLoggingEnabled = true;
 constexpr std::size_t sampleRate = 48000;
 constexpr std::size_t maxLoopSamples = 40U * sampleRate;
 std::size_t workingLoopSamples = 0;
@@ -62,6 +63,30 @@ uint32_t storage_activity_led_until = 0;
 bool storage_activity_led_on = false;
 uint32_t loop_end_pulse_until[2]{};
 char loopFilePath[16]{};
+
+struct ErrorLogEntry
+{
+    uint32_t uptimeMs = 0;
+    int32_t code = 0;
+    char source[20]{};
+    char operation[40]{};
+};
+
+constexpr std::size_t errorLogQueueCapacity = 8;
+ErrorLogEntry errorLogQueue[errorLogQueueCapacity]{};
+std::size_t errorLogRead = 0;
+std::size_t errorLogWrite = 0;
+std::size_t errorLogCount = 0;
+uint32_t errorLogDropped = 0;
+uint32_t errorLogRetryAt = 0;
+bool usbHostInitialized = false;
+bool usbMassStorageActive = false;
+bool errorLogFilePrepared = false;
+FRESULT errorLogLastFatFsResult = FR_OK;
+bool PrepareErrorLogFile();
+void FlushErrorLog();
+void ProcessUsbHost();
+void UpdateUsbDiagnosticLed();
 
 using ControlState = aurora::dsp::KarmaControlState;
 using LooperParameters = aurora::dsp::StereoLooper::ChannelParameters;
@@ -113,9 +138,20 @@ LooperParameters MakeLooperParameters(std::size_t channel,
                                controls.controls[ControlState::Blur]);
     parameters.pitch = ControlState::MapPitchRatio(
         controls.controls[ControlState::Reflect]);
-    parameters.mix = ControlState::MapMix(controls.controls[ControlState::Mix]);
-    // Degrade and Drop Out remain available in code but are bypassed by this
-    // Bungee playback prototype. Atmosphere has no active mapping yet.
+    parameters.inputLevel = ClampControl(
+        controls.controls[ControlState::Mix]);
+    parameters.loopLevel = ClampControl(
+        controls.controls[ControlState::Atmosphere]);
+    // In LR mode these controls are offsets from each channel's saved level,
+    // and CV can contribute to the mapped value. The physical knob stops must
+    // still provide an unambiguous input/loop mute in every side mode.
+    constexpr float levelMuteThreshold = 0.02f;
+    if (hardware.GetKnobValue(KNOB_MIX) <= levelMuteThreshold)
+        parameters.inputLevel = 0.0f;
+    if (hardware.GetKnobValue(KNOB_ATMOSPHERE) <= levelMuteThreshold)
+        parameters.loopLevel = 0.0f;
+    // Degrade and Drop Out remain bypassed. Mix and Atmosphere set the
+    // independent input and loop return levels.
     parameters.windowUpdateMode =
         controlState.GetWindowUpdateMode() == ControlState::WindowUpdateMode::Jump
             ? aurora::dsp::StereoLooper::WindowUpdateMode::Jump
@@ -189,6 +225,263 @@ const char* FatFsResultName(FRESULT result)
     return "FR_UNKNOWN";
 }
 
+void QueueErrorLog(const char* source, const char* operation, int32_t code)
+{
+    if (errorLogCount == errorLogQueueCapacity)
+    {
+        ++errorLogDropped;
+        return;
+    }
+
+    auto& entry = errorLogQueue[errorLogWrite];
+    entry.uptimeMs = HAL_GetTick();
+    entry.code = code;
+    std::snprintf(entry.source, sizeof(entry.source), "%s", source);
+    std::snprintf(entry.operation, sizeof(entry.operation), "%s", operation);
+    errorLogWrite = (errorLogWrite + 1) % errorLogQueueCapacity;
+    ++errorLogCount;
+}
+
+bool AppendErrorLogEntry(const ErrorLogEntry& entry)
+{
+    char path[48]{};
+    std::snprintf(path, sizeof(path), "%sKARMA-ERRORS.LOG",
+                  fatfs_interface.GetUSBPath());
+    FIL file;
+    errorLogLastFatFsResult = f_open(&file, path, FA_WRITE | FA_OPEN_APPEND);
+    if (errorLogLastFatFsResult != FR_OK)
+        return false;
+
+    char line[128]{};
+    const int lineLength = std::snprintf(
+        line,
+        sizeof(line),
+        "%lu ms ERROR source=%s operation=%s code=%ld\r\n",
+        static_cast<unsigned long>(entry.uptimeMs),
+        entry.source,
+        entry.operation,
+        static_cast<long>(entry.code));
+    UINT bytesWritten = 0;
+    bool written = lineLength > 0
+                && static_cast<std::size_t>(lineLength) < sizeof(line);
+    if (written)
+    {
+        errorLogLastFatFsResult = f_write(&file,
+                                          line,
+                                          static_cast<UINT>(lineLength),
+                                          &bytesWritten);
+        written = errorLogLastFatFsResult == FR_OK
+               && bytesWritten == static_cast<UINT>(lineLength);
+    }
+    if (written)
+    {
+        errorLogLastFatFsResult = f_sync(&file);
+        written = errorLogLastFatFsResult == FR_OK;
+    }
+    const FRESULT closeResult = f_close(&file);
+    if (closeResult != FR_OK)
+        errorLogLastFatFsResult = closeResult;
+    return written && closeResult == FR_OK;
+}
+
+bool AppendBootLogEntry(const char* stage)
+{
+    if (!usbHostInitialized || !usbMassStorageActive || !usb.GetReady())
+        return false;
+    if (!errorLogFilePrepared)
+    {
+        if (!PrepareErrorLogFile())
+            return false;
+        errorLogFilePrepared = true;
+    }
+
+    char path[48]{};
+    std::snprintf(path, sizeof(path), "%sKARMA-ERRORS.LOG",
+                  fatfs_interface.GetUSBPath());
+    FIL file;
+    errorLogLastFatFsResult = f_open(&file, path, FA_WRITE | FA_OPEN_APPEND);
+    if (errorLogLastFatFsResult != FR_OK)
+        return false;
+
+    char line[96]{};
+    const int lineLength = std::snprintf(
+        line, sizeof(line), "%lu ms BOOT stage=%s\r\n",
+        static_cast<unsigned long>(HAL_GetTick()), stage);
+    UINT bytesWritten = 0;
+    bool written = lineLength > 0
+                && static_cast<std::size_t>(lineLength) < sizeof(line);
+    if (written)
+    {
+        errorLogLastFatFsResult = f_write(&file,
+                                          line,
+                                          static_cast<UINT>(lineLength),
+                                          &bytesWritten);
+        written = errorLogLastFatFsResult == FR_OK
+               && bytesWritten == static_cast<UINT>(lineLength);
+    }
+    if (written)
+    {
+        errorLogLastFatFsResult = f_sync(&file);
+        written = errorLogLastFatFsResult == FR_OK;
+    }
+    const FRESULT closeResult = f_close(&file);
+    if (closeResult != FR_OK)
+        errorLogLastFatFsResult = closeResult;
+    return written && closeResult == FR_OK;
+}
+
+void WaitForUsbLogReady(uint32_t timeoutMs)
+{
+    const uint32_t started = HAL_GetTick();
+    while ((!usbMassStorageActive || !usb.GetReady())
+           && HAL_GetTick() - started < timeoutMs)
+    {
+        ProcessUsbHost();
+        System::Delay(10);
+    }
+    if (usbMassStorageActive && usb.GetReady())
+    {
+        AppendBootLogEntry("usb-ready");
+        FlushErrorLog();
+    }
+    UpdateUsbDiagnosticLed();
+}
+
+bool PrepareErrorLogFile()
+{
+    char path[48]{};
+    std::snprintf(path, sizeof(path), "%sKARMA-ERRORS.LOG",
+                  fatfs_interface.GetUSBPath());
+    FIL file;
+    errorLogLastFatFsResult = f_open(&file, path, FA_WRITE | FA_OPEN_ALWAYS);
+    if (errorLogLastFatFsResult != FR_OK)
+        return false;
+    errorLogLastFatFsResult = f_close(&file);
+    return errorLogLastFatFsResult == FR_OK;
+}
+
+void UpdateUsbDiagnosticLed()
+{
+    if (!usbMassStorageActive)
+        hardware.SetLed(LED_4, 1.0f, 0.0f, 0.0f);
+    else if (!usb.GetReady())
+        hardware.SetLed(LED_4, 1.0f, 0.35f, 0.0f);
+    else if (errorLogFilePrepared)
+        hardware.SetLed(LED_4, 0.0f, 1.0f, 0.0f);
+    else if (errorLogLastFatFsResult == FR_NO_FILESYSTEM)
+        hardware.SetLed(LED_4, 1.0f, 0.0f, 1.0f);
+    else if (errorLogLastFatFsResult == FR_DISK_ERR)
+        hardware.SetLed(LED_4, 1.0f, 0.4f, 0.0f);
+    else if (errorLogLastFatFsResult == FR_INVALID_NAME)
+        hardware.SetLed(LED_4, 1.0f, 1.0f, 1.0f);
+    else if (errorLogLastFatFsResult != FR_OK)
+        hardware.SetLed(LED_4, 1.0f, 1.0f, 1.0f);
+    else
+        hardware.SetLed(LED_4, 0.0f, 0.0f, 1.0f);
+    hardware.WriteLeds();
+}
+
+void FlushErrorLog()
+{
+    if (!usbErrorLoggingEnabled || !usbHostInitialized
+        || !usbMassStorageActive || !usb.GetReady())
+        return;
+
+    const uint32_t now = HAL_GetTick();
+    if (now < errorLogRetryAt)
+        return;
+    if (!errorLogFilePrepared)
+    {
+        if (!PrepareErrorLogFile())
+        {
+            errorLogRetryAt = HAL_GetTick() + 1000;
+            return;
+        }
+        errorLogFilePrepared = true;
+    }
+    if (errorLogCount == 0 && errorLogDropped == 0)
+        return;
+
+    if (errorLogCount > 0
+        && AppendErrorLogEntry(errorLogQueue[errorLogRead]))
+    {
+        errorLogRead = (errorLogRead + 1) % errorLogQueueCapacity;
+        --errorLogCount;
+        errorLogRetryAt = 0;
+    }
+    else if (errorLogCount == 0 && errorLogDropped > 0)
+    {
+        ErrorLogEntry dropped{};
+        dropped.uptimeMs = now;
+        dropped.code = static_cast<int32_t>(errorLogDropped);
+        std::snprintf(dropped.source, sizeof(dropped.source), "firmware");
+        std::snprintf(dropped.operation,
+                      sizeof(dropped.operation),
+                      "error-log-queue-overflow");
+        if (AppendErrorLogEntry(dropped))
+        {
+            errorLogDropped = 0;
+            errorLogRetryAt = 0;
+        }
+        else
+            errorLogRetryAt = now + 1000;
+    }
+    else
+        errorLogRetryAt = now + 1000;
+}
+
+void OnUsbHostError(void*)
+{
+    QueueErrorLog("usb-host", "host-error-callback", 0);
+}
+
+void OnUsbHostConnect(void*)
+{
+    usbMassStorageActive = false;
+    errorLogFilePrepared = false;
+}
+
+void OnUsbHostClassActive(void*)
+{
+    usbMassStorageActive = true;
+}
+
+void OnUsbHostDisconnect(void*)
+{
+    usbMassStorageActive = false;
+    errorLogFilePrepared = false;
+}
+
+void InitializeUsbHost()
+{
+    if (usbHostInitialized || !(usbErrorLoggingEnabled || usbPersistenceEnabled))
+        return;
+    hardware.PrepareMedia(OnUsbHostConnect,
+                          OnUsbHostDisconnect,
+                          OnUsbHostClassActive,
+                          OnUsbHostError);
+    usbHostInitialized = true;
+}
+
+void ProcessUsbHost()
+{
+    if (!usbHostInitialized)
+        return;
+    static USBHostHandle::Result previousError = USBHostHandle::Result::OK;
+    const auto result = usb.Process();
+    if (result != USBHostHandle::Result::OK
+        && result != USBHostHandle::Result::BUSY)
+    {
+        if (result != previousError)
+            QueueErrorLog("usb-host",
+                          "process",
+                          static_cast<int32_t>(result));
+        previousError = result;
+    }
+    else if (result == USBHostHandle::Result::OK)
+        previousError = USBHostHandle::Result::OK;
+}
+
 void AppendStorageLog(const char* action,
                       LoopWavStore::Result result,
                       const char* operation,
@@ -197,7 +490,7 @@ void AppendStorageLog(const char* action,
     char logPath[32]{};
     std::snprintf(logPath,
                   sizeof(logPath),
-                  "%s/KARMA.LOG",
+                  "%sKARMA.LOG",
                   fatfs_interface.GetUSBPath());
     FIL file;
     if (f_open(&file, logPath, FA_WRITE | FA_OPEN_APPEND) != FR_OK)
@@ -228,15 +521,33 @@ void AppendStorageLog(const char* action,
     f_close(&file);
 }
 
+void FatalStartupError(const char* operation, int32_t code)
+{
+    QueueErrorLog("startup", operation, code);
+    hardware.SetLed(LED_1, 1.0f, 0.0f, 0.0f);
+    hardware.WriteLeds();
+    while (1)
+    {
+        if (usbErrorLoggingEnabled || usbPersistenceEnabled)
+        {
+            InitializeUsbHost();
+            ProcessUsbHost();
+            FlushErrorLog();
+        }
+        System::Delay(20);
+    }
+}
+
 bool QuiesceAudioForStorage()
 {
     storage_io_busy = true;
     const uint32_t start = HAL_GetTick();
     while (!storage_audio_quiesced)
     {
-        usb.Process();
+        ProcessUsbHost();
         if (HAL_GetTick() - start > 1000)
         {
+            QueueErrorLog("storage", "audio-quiesce-timeout", 0);
             storage_io_busy = false;
             storage_status = StorageError;
             storage_blocked = true;
@@ -300,6 +611,7 @@ void LoadLoopFile()
     {
         if (!looper.SetLoopRegion(0, loadedFrames))
         {
+            QueueErrorLog("loop-file", "set-loaded-loop-region", 0);
             storage_status = StorageError;
             storage_blocked = true;
         }
@@ -314,6 +626,11 @@ void LoadLoopFile()
         storage_status = StorageNoFile;
     else
     {
+        QueueErrorLog("loop-file",
+                      loopWavStore.LastErrorOperation(),
+                      result == LoopWavStore::Result::IoError
+                          ? static_cast<int32_t>(loopWavStore.LastFatFsResult())
+                          : -static_cast<int32_t>(result));
         looper.Clear();
         looper.SetLoopRegion(0, 0);
         workingLoopSamples = 0;
@@ -325,7 +642,7 @@ void LoadLoopFile()
 
 void ServiceLoopStorage()
 {
-    const bool ready = usb.GetReady();
+    const bool ready = usbMassStorageActive && usb.GetReady();
     const bool dirty = HasDirtyRanges();
     const bool busy = LooperBusy();
 
@@ -344,7 +661,7 @@ void ServiceLoopStorage()
         const char* volumePath = fatfs_interface.GetUSBPath();
         std::snprintf(loopFilePath,
                       sizeof(loopFilePath),
-                      "%s/LOOP.WAV",
+                      "%sLOOP.WAV",
                       volumePath);
         LoadLoopFile();
     }
@@ -400,6 +717,10 @@ void ServiceLoopStorage()
                      result,
                      loopWavStore.LastErrorOperation(),
                      loopWavStore.LastFatFsResult());
+    if (result != LoopWavStore::Result::Ok)
+        QueueErrorLog("loop-file",
+                      loopWavStore.LastErrorOperation(),
+                      static_cast<int32_t>(loopWavStore.LastFatFsResult()));
     if (result == LoopWavStore::Result::Ok)
     {
         storage_status = StorageSaved;
@@ -624,28 +945,45 @@ void AudioCallback(AudioHandle::InputBuffer input,
 int main(void)
 {
     hardware.Init();
-    if (hardware.seed.sdram_handle.Init() != SdramHandle::Result::OK
-        || !looper.Initialize(loopBufferLeft,
-                              loopBufferRight,
-                              maxLoopSamples,
-                              0))
-    {
-        hardware.SetLed(LED_1, 1.0f, 0.0f, 0.0f);
-        hardware.WriteLeds();
-        while (1)
-            System::Delay(250);
-    }
+    hardware.SetLed(LED_1, 0.0f, 0.0f, 1.0f);
+    hardware.WriteLeds();
+
+    const auto sdramResult = hardware.seed.sdram_handle.Init();
+    if (sdramResult != SdramHandle::Result::OK)
+        FatalStartupError("sdram-init", static_cast<int32_t>(sdramResult));
+    hardware.SetLed(LED_1, 1.0f, 0.5f, 0.0f);
+    hardware.WriteLeds();
+    InitializeUsbHost();
+    hardware.SetLed(LED_1, 0.0f, 1.0f, 1.0f);
+    hardware.WriteLeds();
+    WaitForUsbLogReady(3000);
+    AppendBootLogEntry("sdram-ready");
+    AppendBootLogEntry("looper-init-begin");
+    if (!looper.Initialize(loopBufferLeft,
+                           loopBufferRight,
+                           maxLoopSamples,
+                           0,
+                           nullptr,
+                           nullptr,
+                           0))
+        FatalStartupError("looper-init", 0);
+    AppendBootLogEntry("looper-init-complete");
+
     hardware.SetLed(LED_1, 0.0f, 1.0f, 0.0f);
     hardware.WriteLeds();
-    if (usbPersistenceEnabled)
-        hardware.PrepareMedia();
     hardware.StartAudio(AudioCallback);
 
     while (1)
     {
+        if (usbErrorLoggingEnabled || usbPersistenceEnabled)
+        {
+            InitializeUsbHost();
+            ProcessUsbHost();
+        }
+        if (usbErrorLoggingEnabled)
+            FlushErrorLog();
         if (usbPersistenceEnabled)
         {
-            usb.Process();
             ServiceLoopStorage();
         }
         UpdateChannelLeds();

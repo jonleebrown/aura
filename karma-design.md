@@ -414,23 +414,23 @@ limitations and supported WAV/media behavior recorded here.
 
 ## v0.2 Goal: Bungee Playback and Overdub Controls
 
-The initial firmware prototype is implemented and builds for the STM32H750.
-It isolates Bungee playback from Degrade and Drop Out; hardware sound quality,
-timing, and memory behavior still need evaluation.
+The Bungee playback experiment produced gritty audio and read-position
+discontinuities, so Bungee is currently out of the active playback path. The
+firmware now uses a direct interpolated circular-buffer reader to establish a
+clean tape-style baseline.
 
 ### Initial prototype sequence
 
 1. Disconnect Degrade and Drop Out from playback and recording paths. Keep
 their implementations in the project for later, but make the first comparison
 clean and deterministic.
-2. Replace the current playback/read-head algorithm with Bungee's granular
-stretcher while retaining Karma's circular buffers, recording, overdub writes,
-erase, loop-duration capture, transport, and channel modes. Bungee is a
-stretch/playback engine, not a replacement for those looper functions.
-3. Keep Start, Length, and Speed mappings as they are. Assign Reflect to Pitch.
-Input Level and Loop Level are deferred; Mix retains its existing playback
-monitor mix, and Atmosphere is currently unused. The disabled Shift behaviors
-for Reflect, Mix, and Atmosphere are no-ops in this prototype.
+2. The active transport uses a direct interpolated read head with a seam
+crossfade. Recording taps the input bus at `input * input_level`; the existing
+loop is not written back into the recording. The monitor mixer combines the
+live input and loop return independently.
+3. Keep Start, Length, and Speed mappings as they are. Mix controls input
+level, and Atmosphere controls loop level. Mix and Atmosphere have no Shift
+functions. The Shift+Blur continuous/quantized speed toggle remains.
 
 ### Bungee integration boundary
 
@@ -465,31 +465,25 @@ first-class parts of the prototype.
 | Warp / Start | Start | Keep current mapping and mode behavior. |
 | Time / Length | Length | Keep current mapping and mode behavior. |
 | Blur / Speed | Speed | Keep current continuous/quantized behavior for the prototype. |
-| Reflect / Degrade | Pitch | Implemented as a frequency ratio, with noon at unity and endpoints one octave down/up; range awaits listening. |
-| Mix | Existing monitor mix | Input Level mapping is deferred. |
-| Atmosphere / Drop Out | Unassigned | Loop Level mapping is deferred. |
+| Reflect / Degrade | Playback rate | Multiplies tape speed, so it changes pitch and duration together. Independent pitch shifting is deferred. |
+| Mix | Input Level | Controls live input and the input-only recording tap. No Shift function. |
+| Atmosphere / Drop Out | Loop Level | Controls only the loop return to the output mixer. No Shift function. |
 
-When Input Level and Loop Level are implemented, Input Level at unity and Loop
-Level at zero should retain the current punch-in behavior. Raising Loop Level
-adds the loop return to the write signal; lowering Input Level removes external
-input. A provisional write formula is
-`input * input_level + loop_return * loop_level`. Decide whether the two gains
-are independent or normalized, because both at unity can add correlated signals
-above full scale. Bungee expects normalized float samples and does not clip
-them, so define a headroom policy before allowing summed write levels outside
-`[-1, 1]`. Preserve the separate hard L-to-L and R-to-R routes; no panning
-control is needed.
+The monitor mixer computes `input * input_level + loop * loop_level`, scaling
+both gains proportionally only when their sum exceeds unity. The recording
+tap writes only `input * input_level`; Loop Level cannot alter recorded
+samples. At either physical level knob's minimum, its source is muted in every
+side mode. Elsewhere in LR mode, both controls apply offsets to the saved
+channel levels. Preserve the separate hard L-to-L and R-to-R routes.
 
-Mix is currently the live monitoring dry/wet control, so assigning it to
-Input Level displaces that function. Decide where live monitoring Mix belongs
-before implementation, or whether monitor levels should instead follow Input
-Level and Loop Level. Keep record/write gains distinct from monitor gains if
-the prior monitoring behavior is to remain unchanged.
+After recording, loop return fades in over 25 ms. The direct reader changes
+pitch together with playback rate; independent pitch shifting requires a
+separate engine and remains deferred until a clean baseline is confirmed.
 
 ### Deferred until the baseline works
 
 Keep Degrade, Drop Out, their FX control page, and source-specific input/loop
-overdrive disconnected during the first Bungee comparison. Later, restore FX
+overdrive disconnected while validating the direct-reader baseline. Later, restore FX
 one at a time, decide which effects should be printed into overdubs, and test
 whether separate drive stages should process the incoming input, the loop
 return, or both. The Input Level and Loop Level controls should make those

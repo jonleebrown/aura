@@ -3,6 +3,7 @@
 #include <bungee/Bungee.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <new>
@@ -16,14 +17,27 @@ namespace dsp
 class BungeeVoice
 {
   public:
-    bool Initialize(int sampleRate)
+    // At 48 kHz and a -1 synthesis-hop adjustment, Basic requests at most
+    // 8193 input frames for its supported pitch range.
+    static constexpr std::size_t MaxInputFramesAt48k = 8193;
+
+    bool Initialize(int sampleRate,
+                    float* inputScratch = nullptr,
+                    std::size_t inputScratchCapacity = 0)
     {
         stretcher_ = new (std::nothrow) Bungee::Stretcher<Bungee::Basic>(
-            {sampleRate, sampleRate}, 1);
+            {sampleRate, sampleRate}, 1, -1);
         if (stretcher_ == nullptr)
             return false;
         inputCapacity_ = static_cast<std::size_t>(stretcher_->maxInputFrameCount());
-        input_ = new (std::nothrow) float[inputCapacity_];
+        if (inputScratch != nullptr
+            && inputScratchCapacity >= inputCapacity_)
+            input_ = inputScratch;
+        else
+        {
+            input_ = new (std::nothrow) float[inputCapacity_];
+            ownsInput_ = true;
+        }
         return input_ != nullptr;
     }
 
@@ -109,6 +123,16 @@ class BungeeVoice
         stretcher_->analyseGrain(input_, 1);
         Bungee::OutputChunk output{};
         stretcher_->synthesiseGrain(output);
+        const bool outputHasValidStart =
+            output.request[Bungee::OutputChunk::begin] != nullptr
+            && std::isfinite(
+                output.request[Bungee::OutputChunk::begin]->position);
+        if (!outputHasValidStart)
+        {
+            stretcher_->next(request_);
+            request_.reset = false;
+            return false;
+        }
         if (output.frameCount < 0
             || static_cast<std::size_t>(output.frameCount) > fifoCapacity_ - fifoCount_)
             return false;
@@ -125,6 +149,7 @@ class BungeeVoice
 
     Bungee::Stretcher<Bungee::Basic>* stretcher_ = nullptr;
     float* input_ = nullptr;
+    bool ownsInput_ = false;
     std::size_t inputCapacity_ = 0;
     float outputFifo_[fifoCapacity_]{};
     std::size_t fifoRead_ = 0;
