@@ -9,6 +9,10 @@
 #include <cerrno>
 #include <cstdio>
 
+#ifndef KARMA_AUDIO_BLOCK_SIZE
+#define KARMA_AUDIO_BLOCK_SIZE 96
+#endif
+
 using namespace daisy;
 using namespace aurora;
 
@@ -31,7 +35,7 @@ CpuLoadMeter cpuLoadMeter;
 // USB loop persistence is parked for later experimentation; keep all USB
 // storage access disabled in the normal firmware.
 constexpr bool usbPersistenceEnabled = false;
-constexpr bool usbErrorLoggingEnabled = true;
+constexpr bool usbErrorLoggingEnabled = false;
 constexpr std::size_t sampleRate = 48000;
 constexpr std::size_t maxLoopSamples = 40U * sampleRate;
 float bungeeInputScratchLeft[
@@ -109,7 +113,11 @@ void UpdateUsbDiagnosticLed();
 
 using ControlState = aurora::dsp::KarmaControlState;
 using LooperParameters = aurora::dsp::StereoLooper::ChannelParameters;
+#if defined(KARMA_BUNGEE_KNOB_MAPPING)
+constexpr bool bungeeKnobMappingEnabled = true;
+#else
 constexpr bool bungeeKnobMappingEnabled = false;
+#endif
 
 float ClampControl(float value)
 {
@@ -1004,6 +1012,9 @@ void AudioCallback(AudioHandle::InputBuffer input,
 #if defined(KARMA_CPU_LOAD_DIAGNOSTIC)
     cpuLoadMeter.OnBlockEnd();
 #endif
+#if defined(KARMA_BUNGEE_ASYNC_DIAGNOSTIC)
+    SCB->ICSR = SCB_ICSR_PENDSVSET_Msk;
+#endif
 }
 }
 
@@ -1044,6 +1055,19 @@ extern "C" void* _sbrk(std::ptrdiff_t increment)
 int main(void)
 {
     hardware.Init();
+    hardware.SetAudioBlockSize(KARMA_AUDIO_BLOCK_SIZE);
+    if (hardware.AudioBlockSize() != KARMA_AUDIO_BLOCK_SIZE)
+        FatalStartupError("audio-block-size",
+                          static_cast<int32_t>(hardware.AudioBlockSize()));
+#if defined(KARMA_BUNGEE_ASYNC_DIAGNOSTIC)
+    NVIC_SetPriority(PendSV_IRQn, 0x0F);
+#endif
+#if defined(KARMA_BUNGEE_STAGE_TIMING_DIAGNOSTIC)
+    CoreDebug->DEMCR =
+        CoreDebug->DEMCR | CoreDebug_DEMCR_TRCENA_Msk;
+    DWT->CYCCNT = 0;
+    DWT->CTRL = DWT->CTRL | DWT_CTRL_CYCCNTENA_Msk;
+#endif
     hardware.SetLed(LED_1, 0.0f, 0.0f, 1.0f);
     hardware.WriteLeds();
 
@@ -1053,10 +1077,8 @@ int main(void)
     EnableSdramHeap();
     hardware.SetLed(LED_1, 1.0f, 0.5f, 0.0f);
     hardware.WriteLeds();
-    InitializeUsbHost();
     hardware.SetLed(LED_1, 0.0f, 1.0f, 1.0f);
     hardware.WriteLeds();
-    WaitForUsbLogReady(3000);
     AppendBootLogEntry("sdram-ready");
     AppendBootLogEntry("looper-init-begin");
     if (!looper.Initialize(loopBufferLeft,
@@ -1077,7 +1099,8 @@ int main(void)
     hardware.SetLed(LED_1, 1.0f, 0.0f, 1.0f);
     hardware.WriteLeds();
 #if defined(KARMA_CPU_LOAD_DIAGNOSTIC)
-    cpuLoadMeter.Init(static_cast<float>(sampleRate), 48);
+    cpuLoadMeter.Init(static_cast<float>(sampleRate),
+                      static_cast<int>(hardware.AudioBlockSize()));
 #endif
     hardware.StartAudio(AudioCallback);
 
@@ -1097,6 +1120,16 @@ int main(void)
         {
             ServiceLoopStorage();
         }
+#if defined(KARMA_BUNGEE_ASYNC_DIAGNOSTIC)
+        static uint32_t lastUiUpdate = 0;
+        const uint32_t uiNow = HAL_GetTick();
+        if (uiNow - lastUiUpdate < 20)
+        {
+            System::Delay(1);
+            continue;
+        }
+        lastUiUpdate = uiNow;
+#endif
         UpdateChannelLeds();
         hardware.SetLed(LED_REVERSE,
                         recording_status ? 1.0f : 0.0f,
@@ -1107,20 +1140,62 @@ int main(void)
                         0.0f,
                         erasing_status || clearing_status ? 1.0f : 0.0f);
 #if defined(KARMA_CPU_LOAD_DIAGNOSTIC)
+#if !defined(KARMA_BUNGEE_STAGE_TIMING_DIAGNOSTIC) \
+    && !defined(KARMA_BUNGEE_ASYNC_DIAGNOSTIC)
         const float averageCpuLoad = cpuLoadMeter.GetAvgCpuLoad();
         const float maximumCpuLoad = cpuLoadMeter.GetMaxCpuLoad();
+        const bool highAverageCpuLoad =
+            std::isfinite(averageCpuLoad) && averageCpuLoad >= 0.8f;
+#endif
+#if defined(KARMA_BUNGEE_STAGE_TIMING_DIAGNOSTIC)
+        constexpr uint64_t coreClockHz = 480000000ULL;
+        const uint64_t blockBudgetCycles =
+            coreClockHz * hardware.AudioBlockSize() / sampleRate;
+        const uint64_t stageWarningCycles = blockBudgetCycles * 8 / 10;
+        hardware.SetLed(LED_2,
+                        looper.MaxBungeeResetCycles() >= stageWarningCycles
+                            ? 1.0f : 0.0f,
+                        0.0f,
+                        0.0f);
+        const bool expensiveGrain =
+            looper.MaxBungeeGrainCycles() >= stageWarningCycles;
+        hardware.SetLed(LED_3,
+                        expensiveGrain ? 1.0f : 0.0f,
+                        expensiveGrain ? 0.35f : 0.0f,
+                        0.0f);
+#elif defined(KARMA_BUNGEE_ASYNC_DIAGNOSTIC)
+        const bool asyncUnderrun = looper.BungeeAsyncUnderruns() > 0;
+        const bool highAverageCpuLoad =
+            std::isfinite(cpuLoadMeter.GetAvgCpuLoad())
+            && cpuLoadMeter.GetAvgCpuLoad() >= 0.8f;
+        hardware.SetLed(LED_2, asyncUnderrun ? 1.0f : 0.0f, 0.0f, 0.0f);
+        hardware.SetLed(LED_3,
+                        highAverageCpuLoad ? 1.0f : 0.0f,
+                        highAverageCpuLoad ? 0.35f : 0.0f,
+                        0.0f);
+#else
         hardware.SetLed(LED_2,
                         std::isfinite(maximumCpuLoad)
                             && maximumCpuLoad >= 1.0f ? 1.0f : 0.0f,
                         0.0f,
                         0.0f);
         hardware.SetLed(LED_3,
-                        0.0f,
-                        0.0f,
-                        std::isfinite(averageCpuLoad)
-                            && averageCpuLoad >= 0.8f ? 1.0f : 0.0f);
+                        highAverageCpuLoad ? 1.0f : 0.0f,
+                        highAverageCpuLoad ? 0.35f : 0.0f,
+                        0.0f);
+#endif
 #endif
         hardware.WriteLeds();
+#if !defined(KARMA_BUNGEE_ASYNC_DIAGNOSTIC)
         System::Delay(20);
+#endif
     }
+
 }
+
+#if defined(KARMA_BUNGEE_ASYNC_DIAGNOSTIC)
+extern "C" void PendSV_Handler(void)
+{
+    looper.ProcessBungeeBackground();
+}
+#endif

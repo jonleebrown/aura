@@ -7,8 +7,16 @@ gcc_path="${GCC_PATH:-/Library/DaisyToolchain/0.1.2/arm/bin}"
 build_dir="${BUILD_DIR:-build}"
 bungee_bypass="${BUNGEE_BYPASS:-0}"
 cpu_load_diagnostic="${CPU_LOAD_DIAGNOSTIC:-0}"
+audio_block_size="${AUDIO_BLOCK_SIZE:-96}"
+bungee_knob_mapping="${BUNGEE_KNOB_MAPPING:-0}"
+bungee_direct_monitor_during_recording="${BUNGEE_DIRECT_MONITOR_DURING_RECORDING:-0}"
+bungee_stage_timing_diagnostic="${BUNGEE_STAGE_TIMING_DIAGNOSTIC:-0}"
+bungee_async_diagnostic="${BUNGEE_ASYNC_DIAGNOSTIC:-0}"
 bungee_left_only_diagnostic="${BUNGEE_LEFT_ONLY_DIAGNOSTIC:-0}"
 bungee_synthesis_hop_adjust="${BUNGEE_SYNTHESIS_HOP_ADJUST:--1}"
+bungee_streaming_diagnostic="${BUNGEE_STREAMING_DIAGNOSTIC:-0}"
+bungee_low_rate_diagnostic="${BUNGEE_LOW_RATE_DIAGNOSTIC:-0}"
+bungee_low_rate_hz="${BUNGEE_LOW_RATE_HZ:-24000}"
 
 if [[ ! -f "$aurora_sdk_dir/include/aurora.h" \
     || ! -f "$aurora_sdk_dir/libs/libDaisy/core/Makefile" \
@@ -35,5 +43,13 @@ exec make -C "$repo_root" aurora \
     "BUILD_DIR=$build_dir" \
     "BUNGEE_BYPASS=$bungee_bypass" \
     "CPU_LOAD_DIAGNOSTIC=$cpu_load_diagnostic" \
+    "AUDIO_BLOCK_SIZE=$audio_block_size" \
+    "BUNGEE_KNOB_MAPPING=$bungee_knob_mapping" \
+    "BUNGEE_DIRECT_MONITOR_DURING_RECORDING=$bungee_direct_monitor_during_recording" \
+    "BUNGEE_STAGE_TIMING_DIAGNOSTIC=$bungee_stage_timing_diagnostic" \
+    "BUNGEE_ASYNC_DIAGNOSTIC=$bungee_async_diagnostic" \
     "BUNGEE_LEFT_ONLY_DIAGNOSTIC=$bungee_left_only_diagnostic" \
-    "BUNGEE_SYNTHESIS_HOP_ADJUST=$bungee_synthesis_hop_adjust"
+    "BUNGEE_SYNTHESIS_HOP_ADJUST=$bungee_synthesis_hop_adjust" \
+    "BUNGEE_STREAMING_DIAGNOSTIC=$bungee_streaming_diagnostic" \
+    "BUNGEE_LOW_RATE_DIAGNOSTIC=$bungee_low_rate_diagnostic" \
+    "BUNGEE_LOW_RATE_HZ=$bungee_low_rate_hz"

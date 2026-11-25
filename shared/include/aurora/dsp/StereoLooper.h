@@ -180,6 +180,36 @@ class StereoLooper
     bool IsRecording() const { return recording_; }
     bool IsErasing() const { return erasing_; }
     bool IsClearing() const { return clearing_; }
+    void ProcessBungeeBackground()
+    {
+#if defined(KARMA_BUNGEE_ASYNC_DIAGNOSTIC)
+        voices_[0].ProcessBackground();
+#if !defined(KARMA_BUNGEE_LEFT_ONLY_DIAGNOSTIC)
+        voices_[1].ProcessBackground();
+#endif
+#endif
+    }
+    uint32_t BungeeAsyncUnderruns() const
+    {
+#if defined(KARMA_BUNGEE_ASYNC_DIAGNOSTIC)
+        return voices_[0].AsyncUnderruns()
+             + voices_[1].AsyncUnderruns();
+#else
+        return 0;
+#endif
+    }
+    uint32_t MaxBungeeResetCycles() const
+    {
+        return voices_[0].MaxResetCycles() > voices_[1].MaxResetCycles()
+             ? voices_[0].MaxResetCycles()
+             : voices_[1].MaxResetCycles();
+    }
+    uint32_t MaxBungeeGrainCycles() const
+    {
+        return voices_[0].MaxGrainCycles() > voices_[1].MaxGrainCycles()
+             ? voices_[0].MaxGrainCycles()
+             : voices_[1].MaxGrainCycles();
+    }
 
     bool TakeClearCompleted()
     {
@@ -284,6 +314,16 @@ class StereoLooper
         const float rightLoopGain = rightUsesLevels
                                   ? Clamp(rightParameters.loopLevel)
                                   : Clamp(rightParameters.mix);
+#if defined(KARMA_BUNGEE_ASYNC_DIAGNOSTIC)
+        voices_[0].SetAsyncEnabled(!leftParameters.record
+                                   && leftLoopGain > 0.0f);
+#if defined(KARMA_BUNGEE_LEFT_ONLY_DIAGNOSTIC)
+        voices_[1].SetAsyncEnabled(false);
+#else
+        voices_[1].SetAsyncEnabled(!rightParameters.record
+                                   && rightLoopGain > 0.0f);
+#endif
+#endif
         for (std::size_t frame = 0; frame < frameCount; ++frame)
         {
             const float left = ProcessChannel(channels_[0],
@@ -309,6 +349,22 @@ class StereoLooper
             outputLeft[frame] = left;
             outputRight[frame] = right;
         }
+#if defined(KARMA_BUNGEE_ASYNC_DIAGNOSTIC)
+        voices_[0].ConfigureAsync(
+            leftBuffer_,
+            RegionFrameCount(channels_[0].currentRegionLength),
+            channels_[0].currentStart,
+            channels_[0].currentLength,
+            leftParameters.speed,
+            leftParameters.pitch);
+        voices_[1].ConfigureAsync(
+            rightBuffer_,
+            RegionFrameCount(channels_[1].currentRegionLength),
+            channels_[1].currentStart,
+            channels_[1].currentLength,
+            rightParameters.speed,
+            rightParameters.pitch);
+#endif
     }
 
     void ProcessBlock(const float* inputLeft,
@@ -655,8 +711,53 @@ class StereoLooper
         bool bungeePlayback = false;
         if (state.currentLength > 0.0f && !eraseNow && !loopMuted)
         {
+#if defined(KARMA_BUNGEE_STREAMING_DIAGNOSTIC)
+            if (!state.recording)
+            {
+#endif
 #if defined(KARMA_BUNGEE_BYPASS)
             wet = ReadWindow(buffer, state.phase, state, parameters.speed);
+#elif defined(KARMA_BUNGEE_DIRECT_MONITOR_DURING_RECORDING) \
+    || defined(KARMA_BUNGEE_ASYNC_DIAGNOSTIC)
+            if (state.recording)
+                wet = ReadWindow(buffer, state.phase, state, parameters.speed);
+            else
+            {
+                if (state.bungeeNeedsReset)
+                {
+                    voice.Reset(static_cast<double>(state.phase)
+                                    * state.currentLength,
+                                parameters.speed,
+                                parameters.pitch);
+                    state.bungeeNeedsReset = false;
+                    state.playbackFadeRemaining = loopPlaybackFadeSamples;
+                }
+                BungeeVoice::OutputSample bungeeOutput;
+                bungeePlayback = voice.Pop(
+                    buffer,
+                    RegionFrameCount(state.currentRegionLength),
+                    state.currentStart,
+                    state.currentLength,
+                    parameters.speed,
+                    parameters.pitch,
+                    bungeeOutput);
+                if (bungeePlayback)
+                {
+                    const double previousPosition =
+                        static_cast<double>(state.phase) * state.currentLength;
+                    if ((parameters.speed > 0.0f
+                         && bungeeOutput.position < previousPosition)
+                        || (parameters.speed < 0.0f
+                            && bungeeOutput.position > previousPosition))
+                    {
+                        state.loopEnded = true;
+                        state.playbackWrapped = true;
+                    }
+                    state.phase = static_cast<float>(
+                        bungeeOutput.position / state.currentLength);
+                    wet = bungeeOutput.sample;
+                }
+            }
 #else
             if (state.bungeeNeedsReset)
             {
@@ -691,6 +792,9 @@ class StereoLooper
                 state.phase = static_cast<float>(
                     bungeeOutput.position / state.currentLength);
                 wet = bungeeOutput.sample;
+            }
+#endif
+#if defined(KARMA_BUNGEE_STREAMING_DIAGNOSTIC)
             }
 #endif
         }
