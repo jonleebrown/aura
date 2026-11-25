@@ -2,37 +2,53 @@
 
 #include <bungee/Bungee.h>
 
-#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <new>
 
+#ifndef KARMA_BUNGEE_SYNTHESIS_HOP_ADJUST
+#define KARMA_BUNGEE_SYNTHESIS_HOP_ADJUST -1
+#endif
+
 namespace aurora
 {
 namespace dsp
 {
-// Small pull adapter for Bungee's granular API. Each looper side owns a mono
-// stretcher so its speed and pitch can be controlled independently.
 class BungeeVoice
 {
   public:
-    // At 48 kHz and Bungee's default synthesis hop, Basic requests at most
-    // 16385 input frames for its supported pitch range.
     static constexpr std::size_t MaxInputFramesAt48k = 16385;
+
+    struct OutputSample
+    {
+        float sample = 0.0f;
+        double position = 0.0;
+    };
+
+    BungeeVoice() = default;
+    BungeeVoice(const BungeeVoice&) = delete;
+    BungeeVoice& operator=(const BungeeVoice&) = delete;
+
+    ~BungeeVoice()
+    {
+        delete stretcher_;
+        if (ownsInput_)
+            delete[] input_;
+    }
 
     bool Initialize(int sampleRate,
                     float* inputScratch = nullptr,
                     std::size_t inputScratchCapacity = 0)
     {
-#if defined(KARMA_DIRECT_BUFFER_TEST)
+#if defined(KARMA_BUNGEE_BYPASS)
         (void)sampleRate;
         (void)inputScratch;
         (void)inputScratchCapacity;
         return true;
 #else
         stretcher_ = new (std::nothrow) Bungee::Stretcher<Bungee::Basic>(
-            {sampleRate, sampleRate}, 1);
+            {sampleRate, sampleRate}, 1, KARMA_BUNGEE_SYNTHESIS_HOP_ADJUST);
         if (stretcher_ == nullptr)
             return false;
         inputCapacity_ = static_cast<std::size_t>(stretcher_->maxInputFrameCount());
@@ -52,6 +68,7 @@ class BungeeVoice
     {
         if (stretcher_ == nullptr)
             return;
+        targetPosition_ = position;
         request_.position = position;
         request_.speed = speed;
         request_.pitch = pitch;
@@ -59,45 +76,33 @@ class BungeeVoice
         request_.resampleMode = resampleMode_autoInOut;
         stretcher_->preroll(request_);
         fifoRead_ = fifoWrite_ = fifoCount_ = 0;
-        fallbackFramesRemaining_ = 0;
-        primed_ = false;
-        discardPrerollChunk_ = true;
+        prerollComplete_ = false;
     }
 
-    float Pop(const float* buffer,
-              std::size_t regionFrames,
-              double windowStart,
-              double windowFrames,
-              float speed,
-              float pitch,
-              float fallback)
+    bool Pop(const float* buffer,
+             std::size_t regionFrames,
+             double windowStart,
+             double windowFrames,
+             float speed,
+             float pitch,
+             OutputSample& output)
     {
+        output = OutputSample{};
         if (stretcher_ == nullptr || input_ == nullptr || regionFrames == 0
             || windowFrames < 1.0)
-            return fallback;
-        if (fallbackFramesRemaining_ > 0)
-        {
-            --fallbackFramesRemaining_;
-            return fallback;
-        }
-        if (!primed_)
-        {
-            request_.speed = speed;
-            request_.pitch = pitch;
-            request_.reset = true;
-            primed_ = true;
-        }
-        if (fifoCount_ == 0 && !MakeChunk(buffer, regionFrames, windowStart,
-                                          windowFrames, speed, pitch))
-        {
-            if (fallbackFramesRemaining_ > 0)
-                --fallbackFramesRemaining_;
-            return fallback;
-        }
-        const float sample = outputFifo_[fifoRead_];
+            return false;
+        if (fifoCount_ == 0
+            && !MakeChunk(buffer, regionFrames, windowStart, windowFrames,
+                          speed, pitch))
+            return false;
+        if (fifoCount_ == 0)
+            return false;
+
+        output.sample = outputFifo_[fifoRead_];
+        output.position = positionFifo_[fifoRead_];
         fifoRead_ = (fifoRead_ + 1) % fifoCapacity_;
         --fifoCount_;
-        return sample;
+        return true;
     }
 
   private:
@@ -105,12 +110,8 @@ class BungeeVoice
 
     static double Wrap(double position, double length)
     {
-        position -= static_cast<double>(static_cast<int64_t>(position / length)) * length;
-        while (position < 0.0)
-            position += length;
-        while (position >= length)
-            position -= length;
-        return position;
+        position -= std::floor(position / length) * length;
+        return position < 0.0 ? position + length : position;
     }
 
     bool MakeChunk(const float* buffer,
@@ -125,7 +126,11 @@ class BungeeVoice
         const Bungee::InputChunk chunk = stretcher_->specifyGrain(request_);
         const int count = chunk.end - chunk.begin;
         if (count <= 0 || static_cast<std::size_t>(count) > inputCapacity_)
+        {
+            stretcher_->next(request_);
+            request_.reset = false;
             return false;
+        }
 
         for (int i = 0; i < count; ++i)
         {
@@ -142,40 +147,35 @@ class BungeeVoice
         stretcher_->analyseGrain(input_, 1);
         Bungee::OutputChunk output{};
         stretcher_->synthesiseGrain(output);
-        const bool outputHasValidStart =
-            output.request[Bungee::OutputChunk::begin] != nullptr
-            && std::isfinite(
-                output.request[Bungee::OutputChunk::begin]->position);
-        if (!outputHasValidStart || discardPrerollChunk_)
+        const auto* begin = output.request[Bungee::OutputChunk::begin];
+        const auto* end = output.request[Bungee::OutputChunk::end];
+        const bool validRequests = begin != nullptr && end != nullptr
+                                && std::isfinite(begin->position)
+                                && std::isfinite(end->position);
+        if (validRequests && output.frameCount > 0
+            && static_cast<std::size_t>(output.frameCount) <= fifoCapacity_)
         {
-            if (outputHasValidStart)
-                discardPrerollChunk_ = false;
-            fallbackFramesRemaining_ = static_cast<std::size_t>(
-                output.frameCount > 0 ? output.frameCount : 1);
-            stretcher_->next(request_);
-            request_.reset = false;
-            return false;
-        }
-        if (output.frameCount < 0
-            || static_cast<std::size_t>(output.frameCount) > fifoCapacity_)
-            return false;
-        for (int i = 0; i < output.frameCount; ++i)
-            if (!std::isfinite(output.data[i]))
+            const double positionStep =
+                (end->position - begin->position) / output.frameCount;
+            for (int i = 0; i < output.frameCount; ++i)
             {
-                fallbackFramesRemaining_ =
-                    static_cast<std::size_t>(output.frameCount);
-                stretcher_->next(request_);
-                request_.reset = false;
-                return false;
+                const double position = begin->position + positionStep * i;
+                const bool reachedTarget = speed < 0.0f
+                                         ? position <= targetPosition_
+                                         : position >= targetPosition_;
+                if (!prerollComplete_ && reachedTarget)
+                    prerollComplete_ = true;
+                if (!prerollComplete_ || !std::isfinite(output.data[i]))
+                    continue;
+                if (fifoCount_ == fifoCapacity_)
+                    break;
+                outputFifo_[fifoWrite_] = output.data[i];
+                positionFifo_[fifoWrite_] = Wrap(position, windowFrames);
+                fifoWrite_ = (fifoWrite_ + 1) % fifoCapacity_;
+                ++fifoCount_;
             }
-        if (static_cast<std::size_t>(output.frameCount) > fifoCapacity_ - fifoCount_)
-            return false;
-        for (int i = 0; i < output.frameCount; ++i)
-        {
-            outputFifo_[fifoWrite_] = output.data[i];
-            fifoWrite_ = (fifoWrite_ + 1) % fifoCapacity_;
-            ++fifoCount_;
         }
+
         stretcher_->next(request_);
         request_.reset = false;
         return fifoCount_ != 0;
@@ -186,13 +186,13 @@ class BungeeVoice
     bool ownsInput_ = false;
     std::size_t inputCapacity_ = 0;
     float outputFifo_[fifoCapacity_]{};
+    double positionFifo_[fifoCapacity_]{};
     std::size_t fifoRead_ = 0;
     std::size_t fifoWrite_ = 0;
     std::size_t fifoCount_ = 0;
-    std::size_t fallbackFramesRemaining_ = 0;
+    double targetPosition_ = 0.0;
+    bool prerollComplete_ = false;
     Bungee::Request request_{};
-    bool primed_ = false;
-    bool discardPrerollChunk_ = false;
 };
 }
 }

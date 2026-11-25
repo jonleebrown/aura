@@ -6,6 +6,9 @@ aurora_sdk_dir="${AURORA_SDK_DIR:-"$repo_root/lib/Aurora-SDK"}"
 gcc_path="${GCC_PATH:-/Library/DaisyToolchain/0.1.2/arm/bin}"
 build_dir="${BUILD_DIR:-build}"
 bungee_bypass="${BUNGEE_BYPASS:-0}"
+cpu_load_diagnostic="${CPU_LOAD_DIAGNOSTIC:-0}"
+bungee_left_only_diagnostic="${BUNGEE_LEFT_ONLY_DIAGNOSTIC:-0}"
+bungee_synthesis_hop_adjust="${BUNGEE_SYNTHESIS_HOP_ADJUST:--1}"
 
 if [[ ! -f "$aurora_sdk_dir/include/aurora.h" \
     || ! -f "$aurora_sdk_dir/libs/libDaisy/core/Makefile" \
@@ -30,4 +33,7 @@ exec make -C "$repo_root" aurora \
     "AURORA_SDK_DIR=$aurora_sdk_dir" \
     "GCC_PATH=$gcc_path" \
     "BUILD_DIR=$build_dir" \
-    "BUNGEE_BYPASS=$bungee_bypass"
+    "BUNGEE_BYPASS=$bungee_bypass" \
+    "CPU_LOAD_DIAGNOSTIC=$cpu_load_diagnostic" \
+    "BUNGEE_LEFT_ONLY_DIAGNOSTIC=$bungee_left_only_diagnostic" \
+    "BUNGEE_SYNTHESIS_HOP_ADJUST=$bungee_synthesis_hop_adjust"

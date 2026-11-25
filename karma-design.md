@@ -414,18 +414,20 @@ limitations and supported WAV/media behavior recorded here.
 
 ## v0.2 Goal: Bungee Playback and Overdub Controls
 
-The current prototype keeps a direct interpolated read at unity speed and
-neutral pitch, and uses Bungee for independent speed and pitch changes. The
-adapter prerolls and discards invalid startup chunks, then fades from the direct
-read into the granular output after recording.
+The current prototype uses Bungee for all loop playback, including unity speed
+and neutral pitch. For the current audio-quality isolation build, speed and
+pitch are pinned to 1x; the Blur and Reflect mappings remain available behind
+`bungeeKnobMappingEnabled` for later re-enabling. The adapter supplies
+requested source chunks from the firmware-owned buffer window and fades in
+from silence after a reset. Its host fidelity test checks unity output against
+the requested source samples.
 
 ### Initial prototype sequence
 
 1. Disconnect Degrade and Drop Out from playback and recording paths. Keep
 their implementations in the project for later, but make the first comparison
 clean and deterministic.
-2. The transport uses a direct interpolated read at unity speed and neutral
-pitch, with Bungee handling other speed and pitch settings. Recording taps the
+2. Bungee's request position is the only playback timeline. Recording taps the
 input bus at `input * input_level`; the existing loop is not written back into
 the recording. The monitor mixer combines live input and loop return
 independently.
@@ -446,9 +448,9 @@ and scrubbing; its streaming mode is forward-only. [Bungee API and integration n
 Keep independent L/R Start, Length, Speed, and Pitch settings. A stereo Bungee
 stretcher shares one grain request across its channels, so use one mono
 stretcher state per Karma channel when their playback positions or rates differ.
-The current adapter uses bounded input and output scratch buffers and the
-library's default synthesis-hop adjustment. Bungee documents non-default hop
-adjustments as potentially reducing audio quality. The firmware build includes
+The current adapter uses bounded input and output scratch buffers and a
+synthesis-hop adjustment of -1. Bungee documents non-default hop adjustments
+as potentially reducing audio quality. The firmware build includes
 Bungee, Eigen, and PFFFT, and uses C++20. Benchmark the two-channel cost and
 inspect allocation behavior on the STM32H750 before hardware use. Bungee is
 licensed under MPL-2.0. [Bungee repository](https://github.com/bungee-audio-stretch/bungee)
@@ -468,7 +470,7 @@ first-class parts of the prototype.
 | Warp / Start | Start | Keep current mapping and mode behavior. |
 | Time / Length | Length | Keep current mapping and mode behavior. |
 | Blur / Speed | Speed | Keep current continuous/quantized behavior for the prototype. |
-| Reflect / Degrade | Pitch | Passed to Bungee as an independent frequency ratio. At unity speed and pitch, playback uses the direct reader. |
+| Reflect / Degrade | Pitch | Passed to Bungee as an independent frequency ratio at all playback speeds. |
 | Mix | Input Level | Controls live input and the post-Mix recording tap. No Shift function. |
 | Atmosphere / Drop Out | Loop Level | Controls only the loop return to the output mixer. No Shift function. |
 
@@ -484,16 +486,14 @@ source is muted in every side mode. Elsewhere in LR mode, both controls apply
 offsets to the saved channel levels. Preserve the separate hard L-to-L and
 R-to-R routes.
 
-After recording, loop return fades from the direct read into Bungee over 25 ms.
-The adapter prerolls the stretcher and discards invalid startup chunks so the
-first audible granular samples align with the requested read position.
+After recording or a window reset, Bungee prerolls from the requested source
+position and the loop return fades in from silence over 25 ms. No native reader
+or fallback sample is mixed into Bungee playback.
 
-For hardware diagnosis, `scripts/build-aurora-direct-buffer-test.sh` creates a
-separate firmware image that plays the recorded buffer sequentially, one stored
-sample per output frame. It bypasses Bungee, interpolation, the moving read
-head, and live-input output. If this image is distorted, inspect the captured
-buffer/input path; if clean, compare against normal firmware to isolate the
-native read-head and Bungee playback paths.
+For hardware diagnosis, `scripts/build-aurora-buffer-baseline.sh` creates a
+separate Bungee-bypass firmware image. It retains the native interpolating
+reader, playback transport, and normal input/loop mixer, matching the known-good
+pre-Bungee read model. Reflect pitch processing is unavailable in this build.
 
 ### Deferred until the baseline works
 

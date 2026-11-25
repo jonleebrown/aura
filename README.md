@@ -29,17 +29,16 @@ The regular build/flash script builds and flashes the current Karma firmware:
 ./scripts/flash-aurora-dfu.sh
 ```
 
-To build a diagnostic image that plays the recorded buffer sequentially,
-loop-only, bypassing Bungee, interpolation, and the moving read head, run:
+To build a baseline image that bypasses Bungee but uses the native loop
+reader, interpolation, transport, and normal input/loop mixing, run:
 
 ```sh
-./scripts/build-aurora-direct-buffer-test.sh
+./scripts/build-aurora-buffer-baseline.sh
 ```
 
-The image is `firmware/build-direct-buffer-test/Karma.bin`, separate from the
-normal build output. It outputs one stored buffer sample per output frame;
-Blur, Reflect, and live input do not affect playback. It is build-only and
-does not flash the module.
+The image is `firmware/build-buffer-baseline/Karma.bin`, separate from the
+normal build output. Blur controls native playback speed; Reflect's Bungee
+pitch processing is bypassed. It is build-only and does not flash the module.
 
 The default firmware initializes SDRAM and clears two 40-second buffers. It
 starts in **LR** mode with no loop region. Playback is silent until a loop is
@@ -48,7 +47,7 @@ empty buffer records from index zero and sets the loop length to the hold
 duration. Releasing Reverse starts playback of that loop. Once a loop exists,
 Reverse overdubs from the playhead, writing one input sample per frame in
 forward buffer order, regardless of Blur. Playback speed and pitch affect only
-the loop read path (direct reader at unity, Bungee otherwise); they never alter
+the loop read path, which always goes through Bungee in normal firmware; they never alter
 the live-input route or recording write rate. The write cursor wraps within
 the active playback window. Hold **Shift+Reverse** to replace an existing loop
 with a new recording from index zero; its duration is the hold time. You can
@@ -72,26 +71,28 @@ controls Bungee playback speed/direction, and Reflect controls Bungee pitch
 independently. Blur maps linearly from -2x at minimum through 0x at noon to
 +2x at maximum; approximately 9 and 3 o'clock are -1x and +1x. Reflect maps
 from 0.5x at minimum through 1x at noon to 2x at maximum. Mix
-controls input level and Atmosphere controls loop-return level. The Bungee
-adapter uses the library's default synthesis hop for its recommended audio
-quality. Recording captures the input after the Mix level is applied; loop
-playback is a separate return and is never written back into the recording.
+controls input level and Atmosphere controls loop-return level. For the current
+audio-quality isolation build, Bungee speed and pitch are pinned to 1x;
+the Blur/Reflect mappings remain in firmware behind
+`bungeeKnobMappingEnabled` for later re-enabling. The Bungee adapter currently
+uses a -1 synthesis-hop adjustment. Recording captures the input after the Mix
+level is applied; loop playback is a separate return and is never written back
+into the recording.
 The output sums the independently controlled live-input and loop-return paths,
 then applies a fixed 0.5 output gain (6 dB headroom). Time uses a squared curve
 over the current working-loop duration.
 At zero loop level, loop rendering is skipped entirely, leaving the live input
-path independent of Bungee processing. At zero speed the loop holds its
-current sample using the direct reader.
+path independent of Bungee processing.
 
 ### Clean default setup
 
 For a clean, full-loop reference, leave CV inputs unpatched and set Start fully
-counter-clockwise, Length fully clockwise, Blur/Speed near `+1x` (about 3
-o'clock in Continuous mode), Reflect/Pitch at noon (`1x`), Mix fully clockwise,
-and Atmosphere fully counter-clockwise. This bypasses time/pitch changes and
-Drop Out. This setup should record and play back a loop close to the input; the
-normal control values are smoothed over about 20 ms to prevent ADC steps from
-modulating the read window, speed, or pitch.
+counter-clockwise, Length fully clockwise, Mix fully clockwise, and Atmosphere
+fully counter-clockwise. Speed and pitch are pinned to `1x` regardless of Blur
+and Reflect positions. This bypasses time/pitch changes and Drop Out. This
+setup should record and play back a loop close to the input; the normal control
+values are smoothed over about 20 ms to prevent ADC steps from modulating the
+read window, speed, or pitch.
 
 Holding Shift+Reverse records from buffer index zero at 1x and captures a new
 working-loop duration. If Shift is released first, ordinary
@@ -156,14 +157,12 @@ operation had run, which depended on USB being reported ready. Thus an empty
 drive or Freeze LED alone could not show whether logging was attempted or why
 it failed. The current build avoids that USB activity entirely.
 
-At unity speed and pitch, playback uses a direct interpolated read. Other
-speed/pitch combinations use Bungee's granular stretcher. Its synthesis-hop
-adjustment is set to the library default because Bungee documents non-default
-adjustments as potentially reducing audio quality. The earlier recording
-crackles were traced to write-position precision and are confirmed fixed on
-hardware. If Bungee playback still sounds distorted, compare at Blur near +1x
-and Reflect at noon first, then change one control at a time; speed/pitch
-stretching can produce audible artifacts away from unity.
+All loop playback uses Bungee's granular stretcher, including unity speed and
+pitch. For current audio-quality isolation, speed and pitch are pinned to 1x
+and the synthesis-hop adjustment is -1. The host fidelity test compares the
+adapter output with the requested source samples at unity; it requires
+normalized RMS error no greater than 0.01. The earlier recording crackles were
+traced to write-position precision and are confirmed fixed on hardware.
 
 Press and release **Shift** to cycle modes, regardless of how long it is held.
 If a Shift secondary control, Shift+Reverse recording, or Shift+Freeze full
@@ -187,6 +186,36 @@ recording, and the Aurora build does not build or flash the VST.
 Build without flashing with `./scripts/build-aurora.sh`. To build and flash the
 looper, run `./scripts/flash-aurora-dfu.sh`. The flash script builds first,
 then waits for the module's Daisy bootloader.
+
+For startup diagnosis, run
+`BUILD_DIR=build-bungee-hopminus1-diagnostic ./scripts/flash-aurora-dfu.sh`.
+This diagnostic restores Bungee's `-1` synthesis-hop adjustment from the
+earlier `somewhat working bungee` revision while keeping the current allocator,
+scratch buffers, and loop integration.
+LED 1 identifies the current step: blue is left Bungee initialization, cyan
+is left ready, yellow is right Bungee initialization, magenta is both voices
+ready, orange is buffer clearing, and white is buffers cleared. It turns
+magenta again before audio startup and green once `StartAudio` returns; red
+indicates a fatal startup error. LED 4 continues to show USB status.
+
+For the unity Bungee CPU-load diagnostic, run
+`CPU_LOAD_DIAGNOSTIC=1 BUILD_DIR=build-unity-bungee-cpu ./scripts/flash-aurora-dfu.sh`.
+Speed and pitch remain pinned to 1x. LED 2 turns red if any measured audio
+callback reaches or exceeds its processing-time budget; LED 3 turns blue
+when average callback load reaches 80%. These two LEDs are repurposed while
+this diagnostic is enabled.
+
+For a true left-voice-only comparison, run
+`CPU_LOAD_DIAGNOSTIC=1 BUNGEE_LEFT_ONLY_DIAGNOSTIC=1 BUILD_DIR=build-bungee-left-only ./scripts/flash-aurora-dfu.sh`.
+The right output and right-channel looper processing are disabled, unlike L
+mode in the normal firmware, which only selects the channel for record/erase.
+
+Hop-adjustment comparisons are currently unsafe on the Aurora: both `0` and
+`+1` builds stopped during left Bungee initialization (LED 1 stayed blue), so
+they did not reach audio startup. The `-1` Bungee build starts but overloads
+the audio callback; the Bungee-bypass build starts with clean audio and no
+callback overrun. Keep using the known-working bypass image until Bungee
+initialization and callback load are addressed.
 
 The flash script uses the Daisy bootloader (`0483:df11`), not STM32 ROM DFU.
 Keep the Daisy connected to the computer's USB device port, restart with RESET,

@@ -25,6 +25,9 @@ enum StorageStatus : uint8_t
 };
 
 Hardware hardware;
+#if defined(KARMA_CPU_LOAD_DIAGNOSTIC)
+CpuLoadMeter cpuLoadMeter;
+#endif
 // USB loop persistence is parked for later experimentation; keep all USB
 // storage access disabled in the normal firmware.
 constexpr bool usbPersistenceEnabled = false;
@@ -106,6 +109,7 @@ void UpdateUsbDiagnosticLed();
 
 using ControlState = aurora::dsp::KarmaControlState;
 using LooperParameters = aurora::dsp::StereoLooper::ChannelParameters;
+constexpr bool bungeeKnobMappingEnabled = false;
 
 float ClampControl(float value)
 {
@@ -144,16 +148,24 @@ LooperParameters MakeLooperParameters(std::size_t channel,
                             ? 1.0f
                             : static_cast<float>(workingLoopSamples)
                                   / static_cast<float>(maxLoopSamples);
-    parameters.speed = fullLength
-                     ? 1.0f
-                     : controlState.GetBlurSpeedMode()
-                               == ControlState::BlurSpeedMode::Quantized
-                         ? ControlState::MapQuantizedBlurSpeed(
-                               controls.controls[ControlState::Blur])
-                         : ControlState::MapBlurSpeed(
-                               controls.controls[ControlState::Blur]);
-    parameters.pitch = ControlState::MapPitchRatio(
-        controls.controls[ControlState::Reflect]);
+    if constexpr (bungeeKnobMappingEnabled)
+    {
+        parameters.speed = fullLength
+                         ? 1.0f
+                         : controlState.GetBlurSpeedMode()
+                                   == ControlState::BlurSpeedMode::Quantized
+                             ? ControlState::MapQuantizedBlurSpeed(
+                                   controls.controls[ControlState::Blur])
+                             : ControlState::MapBlurSpeed(
+                                   controls.controls[ControlState::Blur]);
+        parameters.pitch = ControlState::MapPitchRatio(
+            controls.controls[ControlState::Reflect]);
+    }
+    else
+    {
+        parameters.speed = 1.0f;
+        parameters.pitch = 1.0f;
+    }
     parameters.inputLevel = ClampControl(
         controls.controls[ControlState::Mix]);
     parameters.loopLevel = ClampControl(
@@ -554,6 +566,34 @@ void FatalStartupError(const char* operation, int32_t code)
     }
 }
 
+void UpdateLooperInitializationLed(
+    void*,
+    aurora::dsp::StereoLooper::InitializationStage stage)
+{
+    switch (stage)
+    {
+        case aurora::dsp::StereoLooper::InitializationStage::LeftVoiceBegin:
+            hardware.SetLed(LED_1, 0.0f, 0.0f, 1.0f);
+            break;
+        case aurora::dsp::StereoLooper::InitializationStage::LeftVoiceReady:
+            hardware.SetLed(LED_1, 0.0f, 1.0f, 1.0f);
+            break;
+        case aurora::dsp::StereoLooper::InitializationStage::RightVoiceBegin:
+            hardware.SetLed(LED_1, 1.0f, 1.0f, 0.0f);
+            break;
+        case aurora::dsp::StereoLooper::InitializationStage::RightVoiceReady:
+            hardware.SetLed(LED_1, 1.0f, 0.0f, 1.0f);
+            break;
+        case aurora::dsp::StereoLooper::InitializationStage::BufferClearBegin:
+            hardware.SetLed(LED_1, 1.0f, 0.5f, 0.0f);
+            break;
+        case aurora::dsp::StereoLooper::InitializationStage::BufferClearComplete:
+            hardware.SetLed(LED_1, 1.0f, 1.0f, 1.0f);
+            break;
+    }
+    hardware.WriteLeds();
+}
+
 bool QuiesceAudioForStorage()
 {
     storage_io_busy = true;
@@ -798,6 +838,9 @@ void AudioCallback(AudioHandle::InputBuffer input,
                    AudioHandle::OutputBuffer output,
                    size_t frameCount)
 {
+#if defined(KARMA_CPU_LOAD_DIAGNOSTIC)
+    cpuLoadMeter.OnBlockStart();
+#endif
     if (storage_io_busy)
     {
         storage_audio_quiesced = true;
@@ -806,6 +849,9 @@ void AudioCallback(AudioHandle::InputBuffer input,
             output[0][frame] = input[0][frame];
             output[1][frame] = input[1][frame];
         }
+#if defined(KARMA_CPU_LOAD_DIAGNOSTIC)
+        cpuLoadMeter.OnBlockEnd();
+#endif
         return;
     }
     storage_audio_quiesced = false;
@@ -955,6 +1001,9 @@ void AudioCallback(AudioHandle::InputBuffer input,
     recording_status = looper.IsRecording();
     erasing_status = looper.IsErasing();
     clearing_status = looper.IsClearing();
+#if defined(KARMA_CPU_LOAD_DIAGNOSTIC)
+    cpuLoadMeter.OnBlockEnd();
+#endif
 }
 }
 
@@ -1019,13 +1068,21 @@ int main(void)
                            0,
                            bungeeInputScratchLeft,
                            bungeeInputScratchRight,
-                           aurora::dsp::BungeeVoice::MaxInputFramesAt48k))
+                           aurora::dsp::BungeeVoice::MaxInputFramesAt48k,
+                           UpdateLooperInitializationLed,
+                           nullptr))
         FatalStartupError("looper-bungee-init", 0);
     AppendBootLogEntry("looper-init-complete");
 
+    hardware.SetLed(LED_1, 1.0f, 0.0f, 1.0f);
+    hardware.WriteLeds();
+#if defined(KARMA_CPU_LOAD_DIAGNOSTIC)
+    cpuLoadMeter.Init(static_cast<float>(sampleRate), 48);
+#endif
+    hardware.StartAudio(AudioCallback);
+
     hardware.SetLed(LED_1, 0.0f, 1.0f, 0.0f);
     hardware.WriteLeds();
-    hardware.StartAudio(AudioCallback);
 
     while (1)
     {
@@ -1049,6 +1106,20 @@ int main(void)
                         clearing_status ? 1.0f : 0.0f,
                         0.0f,
                         erasing_status || clearing_status ? 1.0f : 0.0f);
+#if defined(KARMA_CPU_LOAD_DIAGNOSTIC)
+        const float averageCpuLoad = cpuLoadMeter.GetAvgCpuLoad();
+        const float maximumCpuLoad = cpuLoadMeter.GetMaxCpuLoad();
+        hardware.SetLed(LED_2,
+                        std::isfinite(maximumCpuLoad)
+                            && maximumCpuLoad >= 1.0f ? 1.0f : 0.0f,
+                        0.0f,
+                        0.0f);
+        hardware.SetLed(LED_3,
+                        0.0f,
+                        0.0f,
+                        std::isfinite(averageCpuLoad)
+                            && averageCpuLoad >= 0.8f ? 1.0f : 0.0f);
+#endif
         hardware.WriteLeds();
         System::Delay(20);
     }
