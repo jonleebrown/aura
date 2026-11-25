@@ -414,20 +414,21 @@ limitations and supported WAV/media behavior recorded here.
 
 ## v0.2 Goal: Bungee Playback and Overdub Controls
 
-The Bungee playback experiment produced gritty audio and read-position
-discontinuities, so Bungee is currently out of the active playback path. The
-firmware now uses a direct interpolated circular-buffer reader to establish a
-clean tape-style baseline.
+The current prototype keeps a direct interpolated read at unity speed and
+neutral pitch, and uses Bungee for independent speed and pitch changes. The
+adapter prerolls and discards invalid startup chunks, then fades from the direct
+read into the granular output after recording.
 
 ### Initial prototype sequence
 
 1. Disconnect Degrade and Drop Out from playback and recording paths. Keep
 their implementations in the project for later, but make the first comparison
 clean and deterministic.
-2. The active transport uses a direct interpolated read head with a seam
-crossfade. Recording taps the input bus at `input * input_level`; the existing
-loop is not written back into the recording. The monitor mixer combines the
-live input and loop return independently.
+2. The transport uses a direct interpolated read at unity speed and neutral
+pitch, with Bungee handling other speed and pitch settings. Recording taps the
+input bus at `input * input_level`; the existing loop is not written back into
+the recording. The monitor mixer combines live input and loop return
+independently.
 3. Keep Start, Length, and Speed mappings as they are. Mix controls input
 level, and Atmosphere controls loop level. Mix and Atmosphere have no Shift
 functions. The Shift+Blur continuous/quantized speed toggle remains.
@@ -465,7 +466,7 @@ first-class parts of the prototype.
 | Warp / Start | Start | Keep current mapping and mode behavior. |
 | Time / Length | Length | Keep current mapping and mode behavior. |
 | Blur / Speed | Speed | Keep current continuous/quantized behavior for the prototype. |
-| Reflect / Degrade | Playback rate | Multiplies tape speed, so it changes pitch and duration together. Independent pitch shifting is deferred. |
+| Reflect / Degrade | Pitch | Passed to Bungee as an independent frequency ratio. At unity speed and pitch, playback uses the direct reader. |
 | Mix | Input Level | Controls live input and the input-only recording tap. No Shift function. |
 | Atmosphere / Drop Out | Loop Level | Controls only the loop return to the output mixer. No Shift function. |
 
@@ -476,9 +477,9 @@ samples. At either physical level knob's minimum, its source is muted in every
 side mode. Elsewhere in LR mode, both controls apply offsets to the saved
 channel levels. Preserve the separate hard L-to-L and R-to-R routes.
 
-After recording, loop return fades in over 25 ms. The direct reader changes
-pitch together with playback rate; independent pitch shifting requires a
-separate engine and remains deferred until a clean baseline is confirmed.
+After recording, loop return fades from the direct read into Bungee over 25 ms.
+The adapter prerolls the stretcher and discards invalid startup chunks so the
+first audible granular samples align with the requested read position.
 
 ### Deferred until the baseline works
 

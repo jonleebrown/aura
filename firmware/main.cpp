@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cerrno>
 #include <cstdio>
 
 using namespace daisy;
@@ -30,6 +31,10 @@ constexpr bool usbPersistenceEnabled = false;
 constexpr bool usbErrorLoggingEnabled = true;
 constexpr std::size_t sampleRate = 48000;
 constexpr std::size_t maxLoopSamples = 40U * sampleRate;
+float bungeeInputScratchLeft[
+    aurora::dsp::BungeeVoice::MaxInputFramesAt48k] DSY_SDRAM_BSS;
+float bungeeInputScratchRight[
+    aurora::dsp::BungeeVoice::MaxInputFramesAt48k] DSY_SDRAM_BSS;
 std::size_t workingLoopSamples = 0;
 float loopBufferLeft[maxLoopSamples] DSY_SDRAM_BSS;
 float loopBufferRight[maxLoopSamples] DSY_SDRAM_BSS;
@@ -83,6 +88,17 @@ bool usbHostInitialized = false;
 bool usbMassStorageActive = false;
 bool errorLogFilePrepared = false;
 FRESULT errorLogLastFatFsResult = FR_OK;
+constexpr std::size_t sdramHeapCapacity = 8U * 1024U * 1024U;
+uint8_t sdramHeap[sdramHeapCapacity] DSY_SDRAM_BSS;
+uintptr_t sdramHeapCurrent = 0;
+bool sdramHeapEnabled = false;
+
+void EnableSdramHeap()
+{
+    sdramHeapCurrent = reinterpret_cast<uintptr_t>(sdramHeap);
+    sdramHeapEnabled = true;
+}
+
 bool PrepareErrorLogFile();
 void FlushErrorLog();
 void ProcessUsbHost();
@@ -942,6 +958,40 @@ void AudioCallback(AudioHandle::InputBuffer input,
 }
 }
 
+extern "C" void* _sbrk(std::ptrdiff_t increment)
+{
+    if (!sdramHeapEnabled)
+    {
+        errno = ENOMEM;
+        return reinterpret_cast<void*>(-1);
+    }
+
+    const uintptr_t start = reinterpret_cast<uintptr_t>(sdramHeap);
+    const uintptr_t limit = start + sdramHeapCapacity;
+    const uintptr_t previous = sdramHeapCurrent;
+    if (increment >= 0)
+    {
+        const uintptr_t amount = static_cast<uintptr_t>(increment);
+        if (amount > limit - sdramHeapCurrent)
+        {
+            errno = ENOMEM;
+            return reinterpret_cast<void*>(-1);
+        }
+        sdramHeapCurrent += amount;
+    }
+    else
+    {
+        const uintptr_t amount = static_cast<uintptr_t>(-increment);
+        if (amount > sdramHeapCurrent - start)
+        {
+            errno = ENOMEM;
+            return reinterpret_cast<void*>(-1);
+        }
+        sdramHeapCurrent -= amount;
+    }
+    return reinterpret_cast<void*>(previous);
+}
+
 int main(void)
 {
     hardware.Init();
@@ -951,6 +1001,7 @@ int main(void)
     const auto sdramResult = hardware.seed.sdram_handle.Init();
     if (sdramResult != SdramHandle::Result::OK)
         FatalStartupError("sdram-init", static_cast<int32_t>(sdramResult));
+    EnableSdramHeap();
     hardware.SetLed(LED_1, 1.0f, 0.5f, 0.0f);
     hardware.WriteLeds();
     InitializeUsbHost();
@@ -965,8 +1016,11 @@ int main(void)
                            0,
                            nullptr,
                            nullptr,
-                           0))
-        FatalStartupError("looper-init", 0);
+                           0,
+                           bungeeInputScratchLeft,
+                           bungeeInputScratchRight,
+                           aurora::dsp::BungeeVoice::MaxInputFramesAt48k))
+        FatalStartupError("looper-bungee-init", 0);
     AppendBootLogEntry("looper-init-complete");
 
     hardware.SetLed(LED_1, 0.0f, 1.0f, 0.0f);

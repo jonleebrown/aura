@@ -1,5 +1,6 @@
 #pragma once
 
+#include "aurora/dsp/BungeeVoice.h"
 #include "aurora/dsp/KarmaEffects.h"
 
 #include <cmath>
@@ -68,7 +69,10 @@ class StereoLooper
                     std::size_t initialLoopLength,
                     float* leftRepeatBuffer = nullptr,
                     float* rightRepeatBuffer = nullptr,
-                    std::size_t repeatBufferCapacity = 0)
+                    std::size_t repeatBufferCapacity = 0,
+                    float* leftBungeeScratch = nullptr,
+                    float* rightBungeeScratch = nullptr,
+                    std::size_t bungeeScratchCapacity = 0)
     {
         if (left == nullptr || right == nullptr || capacity == 0
             || initialLoopLength > capacity)
@@ -82,6 +86,13 @@ class StereoLooper
         repeatBuffers_[0] = leftRepeatBuffer;
         repeatBuffers_[1] = rightRepeatBuffer;
         repeatBufferCapacity_ = repeatBufferCapacity;
+        if (!voices_[0].Initialize(48000,
+                                   leftBungeeScratch,
+                                   bungeeScratchCapacity)
+            || !voices_[1].Initialize(48000,
+                                      rightBungeeScratch,
+                                      bungeeScratchCapacity))
+            return false;
         Clear();
         return true;
     }
@@ -245,14 +256,16 @@ class StereoLooper
                                               leftParameters,
                                               leftInputGain,
                                               leftLoopGain,
-                                              leftUsesLevels);
+                                              leftUsesLevels,
+                                              voices_[0]);
             const float right = ProcessChannel(channels_[1],
                                                rightBuffer_,
                                                inputRight[frame],
                                                rightParameters,
                                                rightInputGain,
                                                rightLoopGain,
-                                               rightUsesLevels);
+                                               rightUsesLevels,
+                                               voices_[1]);
             outputLeft[frame] = left;
             outputRight[frame] = right;
         }
@@ -328,6 +341,7 @@ class StereoLooper
         float eraseGain = 1.0f;
         float eraseHoldSample = 0.0f;
         std::size_t playbackFadeRemaining = 0;
+        bool bungeeNeedsReset = true;
         WindowFadePhase windowFadePhase = WindowFadePhase::Idle;
         std::size_t windowFadeSamples = 0;
         std::size_t clearProgress = 0;
@@ -449,7 +463,8 @@ class StereoLooper
                          const ChannelParameters& parameters,
                          float inputGain,
                          float loopGain,
-                         bool useInputLoopLevels)
+                         bool useInputLoopLevels,
+                         BungeeVoice& voice)
     {
         const float targetStart = Clamp(parameters.start)
                                 * static_cast<float>(capacity_);
@@ -464,6 +479,7 @@ class StereoLooper
         {
             state.windowFadePhase = ChannelState::WindowFadePhase::Idle;
             state.windowFadeSamples = 0;
+            state.bungeeNeedsReset = true;
         }
         if (!state.initializedWindow)
         {
@@ -479,6 +495,7 @@ class StereoLooper
             state.currentRegionLength = targetRegionLength;
             if (parameters.finishRecordAtFullWindow)
                 state.phase = 0.0f;
+            state.bungeeNeedsReset = true;
         }
         else if (!state.recording && !startingRecording && !eraseNow)
         {
@@ -585,9 +602,9 @@ class StereoLooper
         erasing_ = erasing_ || eraseNow;
 
         float wet = 0.0f;
-        // The direct tape reader changes pitch with speed. Reflect currently
-        // adds a rate multiplier until an independent pitch shifter is ready.
-        float playbackSpeed = parameters.speed * parameters.pitch;
+        const float playbackSpeed = parameters.speed;
+        float directRead = 0.0f;
+        bool granularPlayback = false;
         if (state.currentLength > 0.0f)
         {
             if (state.recording)
@@ -599,18 +616,45 @@ class StereoLooper
             }
             else if (!eraseNow)
             {
-                // Tape-style playback: interpolate the circular buffer at
-                // the read head. Keep it out of the granular stretcher until
-                // its read alignment can be made reliable.
-                wet = ReadWindow(buffer,
-                                 state.phase,
-                                 state,
-                                 playbackSpeed);
+                directRead = ReadWindow(buffer,
+                                        state.phase,
+                                        state,
+                                        playbackSpeed);
+                const bool unityPlayback =
+                    std::fabs(parameters.speed - 1.0f) <= 0.01f
+                    && std::fabs(parameters.pitch - 1.0f) <= 0.005f;
+                if (unityPlayback)
+                {
+                    wet = directRead;
+                    state.bungeeNeedsReset = true;
+                    state.playbackFadeRemaining = 0;
+                }
+                else
+                {
+                    granularPlayback = true;
+                    if (state.bungeeNeedsReset)
+                    {
+                        voice.Reset(static_cast<double>(state.phase)
+                                        * state.currentLength,
+                                    parameters.speed,
+                                    parameters.pitch);
+                        state.bungeeNeedsReset = false;
+                        state.playbackFadeRemaining = loopPlaybackFadeSamples;
+                    }
+                    wet = voice.Pop(buffer,
+                                    RegionFrameCount(state.currentRegionLength),
+                                    state.currentStart,
+                                    state.currentLength,
+                                    parameters.speed,
+                                    parameters.pitch,
+                                    directRead);
+                }
             }
         }
         if (state.recording || eraseNow)
         {
             state.effects.Cancel();
+            state.bungeeNeedsReset = true;
         }
         if (eraseNow && !wasErasing)
             state.eraseHoldSample = wet;
@@ -638,12 +682,13 @@ class StereoLooper
                                      / static_cast<float>(jumpFadeSamples);
         }
         float playbackSample = wet;
-        if (state.playbackFadeRemaining > 0)
+        if (granularPlayback && state.playbackFadeRemaining > 0)
         {
             const float progress = 1.0f
                 - static_cast<float>(state.playbackFadeRemaining)
                     / static_cast<float>(loopPlaybackFadeSamples);
-            playbackSample *= progress;
+            playbackSample = directRead * (1.0f - progress)
+                           + wet * progress;
             --state.playbackFadeRemaining;
         }
         const float wetOutput = eraseNow
@@ -725,6 +770,7 @@ class StereoLooper
                     state.currentStart = targetStart;
                     state.currentLength = targetLength;
                     state.currentRegionLength = targetRegionLength;
+                    state.bungeeNeedsReset = true;
                     state.windowFadePhase = ChannelState::WindowFadePhase::In;
                     state.windowFadeSamples = 0;
                 }
@@ -877,6 +923,7 @@ class StereoLooper
     bool erasing_ = false;
     bool clearing_ = false;
     bool clearCompleted_ = false;
+    BungeeVoice voices_[2];
 };
 }
 }

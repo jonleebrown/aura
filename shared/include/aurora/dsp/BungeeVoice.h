@@ -50,8 +50,11 @@ class BungeeVoice
         request_.pitch = pitch;
         request_.reset = true;
         request_.resampleMode = resampleMode_autoInOut;
+        stretcher_->preroll(request_);
         fifoRead_ = fifoWrite_ = fifoCount_ = 0;
+        fallbackFramesRemaining_ = 0;
         primed_ = false;
+        discardPrerollChunk_ = true;
     }
 
     float Pop(const float* buffer,
@@ -65,6 +68,11 @@ class BungeeVoice
         if (stretcher_ == nullptr || input_ == nullptr || regionFrames == 0
             || windowFrames < 1.0)
             return fallback;
+        if (fallbackFramesRemaining_ > 0)
+        {
+            --fallbackFramesRemaining_;
+            return fallback;
+        }
         if (!primed_)
         {
             request_.speed = speed;
@@ -74,7 +82,11 @@ class BungeeVoice
         }
         if (fifoCount_ == 0 && !MakeChunk(buffer, regionFrames, windowStart,
                                           windowFrames, speed, pitch))
+        {
+            if (fallbackFramesRemaining_ > 0)
+                --fallbackFramesRemaining_;
             return fallback;
+        }
         const float sample = outputFifo_[fifoRead_];
         fifoRead_ = (fifoRead_ + 1) % fifoCapacity_;
         --fifoCount_;
@@ -127,8 +139,12 @@ class BungeeVoice
             output.request[Bungee::OutputChunk::begin] != nullptr
             && std::isfinite(
                 output.request[Bungee::OutputChunk::begin]->position);
-        if (!outputHasValidStart)
+        if (!outputHasValidStart || discardPrerollChunk_)
         {
+            if (outputHasValidStart)
+                discardPrerollChunk_ = false;
+            fallbackFramesRemaining_ = static_cast<std::size_t>(
+                output.frameCount > 0 ? output.frameCount : 1);
             stretcher_->next(request_);
             request_.reset = false;
             return false;
@@ -155,8 +171,10 @@ class BungeeVoice
     std::size_t fifoRead_ = 0;
     std::size_t fifoWrite_ = 0;
     std::size_t fifoCount_ = 0;
+    std::size_t fallbackFramesRemaining_ = 0;
     Bungee::Request request_{};
     bool primed_ = false;
+    bool discardPrerollChunk_ = false;
 };
 }
 }
