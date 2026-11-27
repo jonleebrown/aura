@@ -1,5 +1,6 @@
 #pragma once
 
+#include "aurora/dsp/GranularVoice.h"
 #include "aurora/dsp/KarmaEffects.h"
 
 #include <cmath>
@@ -25,7 +26,11 @@ class StereoLooper
         float length = 1.0f;
         float regionLength = 1.0f;
         float speed = 1.0f;
+        float pitchRatio = 1.0f;
         float mix = 0.0f;
+        float inputMonitorLevel = 1.0f;
+        float inputRecordLevel = 0.75f;
+        float loopLevel = 1.0f;
         float pan = 0.0f;
         bool record = false;
         bool recordFromStart = false;
@@ -81,6 +86,22 @@ class StereoLooper
         return true;
     }
 
+    bool InitializeGranular(uint32_t sampleRate)
+    {
+        return granularVoices_[0].Initialize(sampleRate)
+            && granularVoices_[1].Initialize(sampleRate);
+    }
+
+    void SetGranularEnabled(bool enabled)
+    {
+        granularEnabled_ = enabled;
+        if (enabled)
+        {
+            granularVoices_[0].Reset();
+            granularVoices_[1].Reset();
+        }
+    }
+
     void Clear()
     {
         if (leftBuffer_ == nullptr || rightBuffer_ == nullptr)
@@ -101,6 +122,8 @@ class StereoLooper
         channels_[1].effects.Reset(0x2468ACE1U);
         channels_[0].readJitterRandomState = 0xA341316CU;
         channels_[1].readJitterRandomState = 0xC8013EA4U;
+        granularVoices_[0].Reset();
+        granularVoices_[1].Reset();
         recording_ = false;
         erasing_ = false;
         clearing_ = false;
@@ -120,6 +143,8 @@ class StereoLooper
         channels_[1].effects.Reset(0x2468ACE1U);
         channels_[0].readJitterRandomState = 0xA341316CU;
         channels_[1].readJitterRandomState = 0xC8013EA4U;
+        granularVoices_[0].Reset();
+        granularVoices_[1].Reset();
         clearCompleted_ = false;
         return true;
     }
@@ -156,6 +181,7 @@ class StereoLooper
             state.playbackWrapped = false;
             state.loopEnded = false;
             state.effects.Cancel();
+            granularVoices_[channel].Reset();
         }
         recording_ = false;
         erasing_ = false;
@@ -231,12 +257,18 @@ class StereoLooper
         for (std::size_t frame = 0; frame < frameCount; ++frame)
         {
             const float left = ProcessChannel(channels_[0],
+                                              granularEnabled_
+                                                  ? &granularVoices_[0]
+                                                  : nullptr,
                                               leftBuffer_,
                                               inputLeft[frame],
                                               leftParameters,
                                               leftDryGain,
                                               leftWetGain);
             const float right = ProcessChannel(channels_[1],
+                                               granularEnabled_
+                                                   ? &granularVoices_[1]
+                                                   : nullptr,
                                                rightBuffer_,
                                                inputRight[frame],
                                                rightParameters,
@@ -338,6 +370,11 @@ class StereoLooper
         return value < 0.0f ? 0.0f : value > 1.0f ? 1.0f : value;
     }
 
+    static float ClampGranularGain(float value)
+    {
+        return value < 0.0f ? 0.0f : value > 2.0f ? 2.0f : value;
+    }
+
     static void MarkDirty(ChannelState& state,
                           std::size_t begin,
                           std::size_t end)
@@ -432,6 +469,7 @@ class StereoLooper
     }
 
     float ProcessChannel(ChannelState& state,
+                         GranularVoice* granular,
                          float* buffer,
                          float input,
                          const ChannelParameters& parameters,
@@ -451,6 +489,8 @@ class StereoLooper
         {
             state.windowFadePhase = ChannelState::WindowFadePhase::Idle;
             state.windowFadeSamples = 0;
+            if (granular != nullptr)
+                granular->Reset();
         }
         if (!state.initializedWindow)
         {
@@ -466,6 +506,8 @@ class StereoLooper
             state.currentRegionLength = targetRegionLength;
             if (parameters.finishRecordAtFullWindow)
                 state.phase = 0.0f;
+            if (granular != nullptr)
+                granular->Reset();
         }
         else if (!state.recording && !startingRecording && !eraseNow)
         {
@@ -517,7 +559,9 @@ class StereoLooper
             state.recording = false;
             state.erased = false;
             clearing_ = true;
-            return input * dryGain;
+            return granular != nullptr
+                 ? input * ClampGranularGain(parameters.inputMonitorLevel)
+                 : input * dryGain;
         }
 
         if (parameters.record != state.recording)
@@ -526,7 +570,9 @@ class StereoLooper
             {
                 // A held overdub uses the speed that was selected when the
                 // button went down. Both stereo channels latch independently.
-                state.recordSpeed = parameters.speed;
+                state.recordSpeed = granular != nullptr
+                                  ? 1.0f
+                                  : parameters.speed;
                 state.recordStartPhase = parameters.recordFromStart ? 0.0f : state.phase;
                 state.writePosition = static_cast<double>(state.recordStartPhase)
                                     * state.currentLength;
@@ -574,24 +620,37 @@ class StereoLooper
         float playbackSpeed = parameters.speed;
         if (state.currentLength > 0.0f)
         {
-            const float slippage = Clamp(parameters.slippage);
-            const float readJitter = !state.recording && !eraseNow
-                                   ? AdvanceReadJitter(state, slippage)
-                                   : 0.0f;
-            const float slipOffset = std::sin(state.slipPhase)
-                                   * readSlipMaxSamples * slippage
-                                   + readJitter;
-            const float readPhase = WrapPhase(
-                state.phase + slipOffset / state.currentLength);
-            wet = ReadWindow(buffer, readPhase, state, parameters.speed);
-            if (!state.recording && slippage > 0.0f)
+            if (granular != nullptr && !state.recording && !eraseNow)
+                wet = granular->Process(
+                    buffer,
+                    RegionFrameCount(state.currentRegionLength),
+                    state.currentStart,
+                    state.currentLength,
+                    state.phase,
+                    parameters.speed,
+                    parameters.pitchRatio);
+            else
             {
-                state.slipPhase += readSlipPhaseStep;
-                if (state.slipPhase >= 2.0f * 3.14159265358979323846f)
-                    state.slipPhase -= 2.0f * 3.14159265358979323846f;
+                const float slippage = Clamp(parameters.slippage);
+                const float readJitter = !state.recording && !eraseNow
+                                       ? AdvanceReadJitter(state, slippage)
+                                       : 0.0f;
+                const float slipOffset = std::sin(state.slipPhase)
+                                       * readSlipMaxSamples * slippage
+                                       + readJitter;
+                const float readPhase = WrapPhase(
+                    state.phase + slipOffset / state.currentLength);
+                wet = ReadWindow(buffer, readPhase, state, parameters.speed);
+                if (!state.recording && slippage > 0.0f)
+                {
+                    state.slipPhase += readSlipPhaseStep;
+                    if (state.slipPhase >= 2.0f * 3.14159265358979323846f)
+                        state.slipPhase -= 2.0f * 3.14159265358979323846f;
+                }
             }
         }
-        if (!state.recording && !eraseNow && state.currentLength > 0.0f)
+        if (granular == nullptr && !state.recording && !eraseNow
+            && state.currentLength > 0.0f)
         {
             KarmaEffects::Parameters effectParameters;
             effectParameters.reflect = parameters.reflect;
@@ -667,7 +726,10 @@ class StereoLooper
                     static_cast<double>(state.currentStart) + state.writePosition,
                     static_cast<double>(regionFrames));
                 const auto index = static_cast<std::size_t>(position);
-                buffer[index] = input;
+                buffer[index] = granular != nullptr
+                              ? input * ClampGranularGain(
+                                    parameters.inputRecordLevel)
+                              : input;
                 MarkDirty(state, index, index + 1);
                 const float speed = state.recordSpeed;
                 if (speed != 0.0f)
@@ -687,14 +749,16 @@ class StereoLooper
                                                      / loopLength);
                 }
             }
-            else
+            else if (granular == nullptr)
                 AdvancePlayback(state, playbackSpeed);
         }
 
         if (state.recording)
         {
             state.erased = false;
-            return input;
+            return granular != nullptr
+                 ? input * ClampGranularGain(parameters.inputMonitorLevel)
+                 : input;
         }
         state.erased = eraseNow;
 
@@ -720,7 +784,10 @@ class StereoLooper
                 }
             }
         }
-        return input * dryGain + wetOutput * wetGain;
+        return granular != nullptr
+             ? input * ClampGranularGain(parameters.inputMonitorLevel)
+                 + wetOutput * ClampGranularGain(parameters.loopLevel)
+             : input * dryGain + wetOutput * wetGain;
     }
 
     static void AdvancePlayback(ChannelState& state, float speed)
@@ -843,6 +910,8 @@ class StereoLooper
     std::size_t legacyStart_ = 0;
     std::size_t legacyLength_ = 0;
     ChannelState channels_[2]{};
+    GranularVoice granularVoices_[2]{};
+    bool granularEnabled_ = false;
     bool recording_ = false;
     bool erasing_ = false;
     bool clearing_ = false;

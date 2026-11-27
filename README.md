@@ -59,6 +59,38 @@ controls a linear dry/wet blend that cannot boost correlated dry and loop
 signals. Mix's first and last 1% of travel snap to exact dry and wet endpoints.
 Time uses a squared curve over the current working-loop duration.
 
+### Granular playback experiment
+
+The optional custom granular build uses the captured loop as its source and
+keeps direct playback as the default recovery path. Its six controls are:
+Warp = Start, Time = Length, Blur = scan Speed, Reflect = grain Pitch, Mix =
+live Input Monitor Level, and Atmosphere = Loop Level. Pitch spans -36 to +36
+semitones. Blur scans from -4x through stopped at noon to +4x. Mix, Shift+Mix
+recording level, and Atmosphere loop level each span 0 to 2x gain. The
+Shift+Mix control-state default remains at 0.75 (about 3 o'clock), mapping to
+1.5x record gain. These boosted levels can overload the output when combined,
+so reduce them if you hear clipping.
+Shift+Atmosphere resampling is not implemented in this first pass.
+
+The current smoothing experiment uses 60 ms Hann-windowed grains and about
+33 grain launches/sec at 1x. Grain launch rate increases with scan speed to
+preserve overlap, up to about 133 grains/sec at 4x, using a fixed pool of 16
+voices per channel. Output level is compensated as scan speed rises. Spray and
+random panning are deliberately not exposed yet. Start and Length reuse the
+existing captured-loop window.
+The experimental build is separate from the known direct-playback build:
+
+```sh
+GRANULAR_EXPERIMENT=1 ./scripts/build-aurora.sh
+GRANULAR_EXPERIMENT=1 ./scripts/flash-aurora-dfu.sh
+```
+
+It builds to `firmware/build-granular/Karma.bin`. Host tests check unity-pitch
+continuity, level control, and independent pitch/scan-speed behavior. The
+initial granular build was confirmed to boot and pass basic audio on Aurora;
+this shorter-grain tuning still needs hardware listening and callback-load
+testing.
+
 ### Clean default setup
 
 For a clean, full-loop reference, leave CV inputs unpatched and set Start fully
@@ -257,3 +289,6 @@ awaiting a clearer check. USB WAV persistence is implemented but parked and
 disabled because file I/O interrupted playback; the active firmware performs
 no USB reads or writes. The Karma looper in the JUCE harness remains
 unimplemented.
+The custom granular engine is implemented behind the opt-in firmware build and
+passes focused host tests. Its initial build passed basic audio checks on
+Aurora; the current shorter-grain tuning awaits hardware testing.

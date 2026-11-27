@@ -4,7 +4,10 @@ set -euo pipefail
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 aurora_sdk_dir="${AURORA_SDK_DIR:-$repo_root/lib/Aurora-SDK}"
 dfu_timeout="${DFU_TIMEOUT_SECONDS:-120}"
-firmware_build_dir="build"
+firmware_build_dir="${FIRMWARE_BUILD_DIR:-build}"
+if [[ -z "${FIRMWARE_BUILD_DIR:-}" && "${GRANULAR_EXPERIMENT:-0}" == "1" ]]; then
+    firmware_build_dir="build-granular"
+fi
 dfu_candidates=()
 if [[ -n "${DFU_UTIL:-}" ]]; then
     dfu_candidates+=("$DFU_UTIL")

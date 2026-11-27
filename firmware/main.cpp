@@ -114,8 +114,25 @@ LooperParameters MakeLooperParameters(std::size_t channel,
                                controls.controls[ControlState::Blur])
                          : ControlState::MapBlurSpeed(
                                controls.controls[ControlState::Blur]);
+#if defined(KARMA_GRANULAR_EXPERIMENT)
+    if (!fullLength)
+        parameters.speed =
+            ControlState::MapGranularSpeed(controls.controls[ControlState::Blur]);
+#endif
     parameters.mix = ControlState::MapMix(controls.controls[ControlState::Mix]);
     parameters.pan = controls.pan;
+#if defined(KARMA_GRANULAR_EXPERIMENT)
+    parameters.pitchRatio =
+        ControlState::MapGranularPitchRatio(
+            controls.controls[ControlState::Reflect]);
+    parameters.inputMonitorLevel =
+        ControlState::MapGranularLevel(
+            ControlState::MapMix(controls.controls[ControlState::Mix]));
+    parameters.inputRecordLevel =
+        ControlState::MapGranularLevel(controls.inputRecordLevel);
+    parameters.loopLevel = ControlState::MapGranularLevel(
+        controls.controls[ControlState::Atmosphere]);
+#else
     parameters.reflect = ControlState::MapDegradeAmount(
         controls.controls[ControlState::Reflect]);
     parameters.reflectMix = controls.crushMix;
@@ -126,6 +143,7 @@ LooperParameters MakeLooperParameters(std::size_t channel,
          i < aurora::dsp::KarmaEffects::DropoutProbabilityCount;
          ++i)
         parameters.dropoutProbabilities[i] = parameters.atmosphere * 0.25f;
+#endif
     parameters.windowUpdateMode =
         controlState.GetWindowUpdateMode() == ControlState::WindowUpdateMode::Jump
             ? aurora::dsp::StereoLooper::WindowUpdateMode::Jump
@@ -650,6 +668,17 @@ int main(void)
     }
     hardware.SetLed(LED_1, 0.0f, 1.0f, 0.0f);
     hardware.WriteLeds();
+#if defined(KARMA_GRANULAR_EXPERIMENT)
+    controlState.SetGranularControlsEnabled(true);
+    if (!looper.InitializeGranular(sampleRate))
+    {
+        hardware.SetLed(LED_1, 1.0f, 0.0f, 0.0f);
+        hardware.WriteLeds();
+        while (1)
+            System::Delay(250);
+    }
+    looper.SetGranularEnabled(true);
+#endif
     if (usbPersistenceEnabled)
         hardware.PrepareMedia();
     hardware.StartAudio(AudioCallback);

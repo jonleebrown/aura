@@ -46,6 +46,7 @@ class KarmaControlState
         float pan = 0.0f;
         float crushMix = 1.0f;
         float glitchDuration = 0.5f;
+        float inputRecordLevel = 0.75f;
     };
 
     static float MapTimeRatio(float control)
@@ -78,6 +79,22 @@ class KarmaControlState
     {
         control = Clamp(control);
         return (control - 0.5f) * 4.0f;
+    }
+
+    static float MapGranularSpeed(float control)
+    {
+        return MapBlurSpeed(control) * 2.0f;
+    }
+
+    static float MapGranularLevel(float control)
+    {
+        return Clamp(control) * 2.0f;
+    }
+
+    static float MapGranularPitchRatio(float control)
+    {
+        const float semitones = (Clamp(control) - 0.5f) * 72.0f;
+        return std::pow(2.0f, semitones / 12.0f);
     }
 
     static float MapQuantizedBlurSpeed(float control)
@@ -212,6 +229,10 @@ class KarmaControlState
     {
         return shiftActionTriggeredThisUpdate_;
     }
+    void SetGranularControlsEnabled(bool enabled)
+    {
+        granularControlsEnabled_ = enabled;
+    }
     bool IsChannelActive(std::size_t channel) const
     {
         return channel == 0 ? mode_ != Mode::Right
@@ -266,6 +287,12 @@ class KarmaControlState
                     shiftActionTriggeredThisUpdate_ = true;
                 }
             }
+            else if (control == Mix && granularControlsEnabled_)
+            {
+                target.inputRecordLevel = physicalValue;
+                if (std::fabs(delta) > 0.02f)
+                    shiftActionTriggeredThisUpdate_ = true;
+            }
             else
             {
                 target.pan = Clamp(base.pan + delta);
@@ -298,6 +325,12 @@ class KarmaControlState
                 shiftActionTriggeredThisUpdate_ = true;
             }
         }
+        else if (control == Mix && granularControlsEnabled_)
+        {
+            target.inputRecordLevel = physicalValue;
+            if (std::fabs(delta) > 0.02f)
+                shiftActionTriggeredThisUpdate_ = true;
+        }
         else
         {
             target.pan = Clamp(base.pan + delta);
@@ -318,6 +351,7 @@ class KarmaControlState
     bool shiftWindowModeToggled_ = false;
     WindowUpdateMode windowUpdateMode_ = WindowUpdateMode::Smooth;
     bool shiftBlurSpeedModeToggled_ = false;
+    bool granularControlsEnabled_ = false;
     BlurSpeedMode blurSpeedMode_ = BlurSpeedMode::Continuous;
     float shiftBlurKnobAnchor_ = 0.0f;
 };

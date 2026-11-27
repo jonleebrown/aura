@@ -997,14 +997,16 @@ void TestChannelModesAndPickup()
             "LR mode applies a latched relative offset to each channel");
 
     controls.Update(inputs, true);
-    Require(Near(controls.GetChannel(0).pan, 0.0f)
-                && Near(controls.GetChannel(1).pan, 1.0f),
-            "entering a Shift control preserves its stored value");
+    Require(Near(controls.GetChannel(0).inputRecordLevel, 0.75f)
+                && Near(controls.GetChannel(1).inputRecordLevel, 0.75f),
+            "Shift+Mix input record level defaults to the 3 o'clock position");
     inputs[Controls::Mix] = 0.7f;
     controls.Update(inputs, true);
-    Require(Near(controls.GetChannel(0).pan, 0.2f)
+    Require(Near(controls.GetChannel(0).inputRecordLevel, 0.7f)
+                && Near(controls.GetChannel(1).inputRecordLevel, 0.7f)
+                && Near(controls.GetChannel(0).pan, 0.0f)
                 && Near(controls.GetChannel(1).pan, 1.0f),
-            "Shift+Mix applies a clamped LR pan offset");
+            "Shift+Mix sets input record level without changing pan");
 
     inputs[Controls::Reflect] = 0.25f;
     controls.Update(inputs, false);
@@ -1024,6 +1026,7 @@ void TestChannelModesAndPickup()
                 && Near(controls.GetChannel(0).controls[Controls::Reflect], depth),
             "Reflect wet mix reaches fully wet without changing bit depth");
 }
+
 }
 
 int main()
