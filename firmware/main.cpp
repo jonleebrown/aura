@@ -38,10 +38,16 @@ constexpr bool usbPersistenceEnabled = false;
 constexpr bool usbErrorLoggingEnabled = false;
 constexpr std::size_t sampleRate = 48000;
 constexpr std::size_t maxLoopSamples = 40U * sampleRate;
+#if defined(KARMA_BUNGEE_INTERNAL_SCRATCH)
+#define BUNGEE_SCRATCH_SECTION __attribute__((section(".bungee_input"), aligned(32)))
+#else
+#define BUNGEE_SCRATCH_SECTION DSY_SDRAM_BSS
+#endif
 float bungeeInputScratchLeft[
-    aurora::dsp::BungeeVoice::MaxInputFramesAt48k] DSY_SDRAM_BSS;
+    aurora::dsp::BungeeVoice::MaxInputFramesAt48k] BUNGEE_SCRATCH_SECTION;
 float bungeeInputScratchRight[
-    aurora::dsp::BungeeVoice::MaxInputFramesAt48k] DSY_SDRAM_BSS;
+    aurora::dsp::BungeeVoice::MaxInputFramesAt48k] BUNGEE_SCRATCH_SECTION;
+#undef BUNGEE_SCRATCH_SECTION
 std::size_t workingLoopSamples = 0;
 float loopBufferLeft[maxLoopSamples] DSY_SDRAM_BSS;
 float loopBufferRight[maxLoopSamples] DSY_SDRAM_BSS;

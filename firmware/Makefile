@@ -14,12 +14,41 @@ BUNGEE_KNOB_MAPPING ?= 0
 BUNGEE_DIRECT_MONITOR_DURING_RECORDING ?= 0
 BUNGEE_STAGE_TIMING_DIAGNOSTIC ?= 0
 BUNGEE_ASYNC_DIAGNOSTIC ?= 0
+BUNGEE_UNIT_PHASE ?= 0
+BUNGEE_FAST_ATAN2 ?= 0
+BUNGEE_COMPACT_PARTIALS ?= 0
+BUNGEE_CMSIS_FFT ?= 0
+BUNGEE_CMSIS_VECTORS ?= 0
+BUNGEE_INTERNAL_SCRATCH ?= 0
 C_INCLUDES += -I$(AURORA_SDK_DIR)/include/
 C_INCLUDES += -I$(abspath ../shared/include)
 C_INCLUDES += -I$(abspath ../lib/bungee)
 C_INCLUDES += -I$(abspath ../lib/bungee/submodules/eigen)
 C_INCLUDES += -I$(abspath ../lib/bungee/submodules/pffft)
 C_DEFS += -DEIGEN_DONT_PARALLELIZE=1 -Deigen_assert=BUNGEE_ASSERT1 -DBUNGEE_SELF_TEST=0 -DBUNGEE_VERSION=\"0.0.0\"
+ifneq ($(filter-out 0 1,$(BUNGEE_UNIT_PHASE) $(BUNGEE_FAST_ATAN2) $(BUNGEE_COMPACT_PARTIALS) $(BUNGEE_CMSIS_FFT) $(BUNGEE_CMSIS_VECTORS) $(BUNGEE_INTERNAL_SCRATCH)),)
+$(error Bungee optimization flags must be 0 or 1)
+endif
+ifeq ($(BUNGEE_INTERNAL_SCRATCH),1)
+C_DEFS += -DKARMA_BUNGEE_INTERNAL_SCRATCH=1
+LDFLAGS += -T$(abspath bungee-internal-ram.lds)
+endif
+C_DEFS += -DBUNGEE_UNIT_PHASE=$(BUNGEE_UNIT_PHASE) -DBUNGEE_FAST_ATAN2=$(BUNGEE_FAST_ATAN2) -DBUNGEE_COMPACT_PARTIALS=$(BUNGEE_COMPACT_PARTIALS) -DBUNGEE_CMSIS_FFT=$(BUNGEE_CMSIS_FFT) -DBUNGEE_CMSIS_VECTORS=$(BUNGEE_CMSIS_VECTORS)
+CMSIS_DSP = $(AURORA_SDK_DIR)/libs/libDaisy/Drivers/CMSIS/DSP
+ifneq ($(filter 1,$(BUNGEE_CMSIS_FFT) $(BUNGEE_CMSIS_VECTORS)),)
+C_SOURCES += ../lib/bungee/src/CmsisBackend.c
+endif
+ifeq ($(BUNGEE_CMSIS_FFT),1)
+C_SOURCES += ../lib/bungee/src/CmsisBitReverse.c
+C_SOURCES += $(CMSIS_DSP)/Source/TransformFunctions/arm_cfft_f32.c
+C_SOURCES += $(CMSIS_DSP)/Source/TransformFunctions/arm_cfft_radix8_f32.c
+C_SOURCES += $(CMSIS_DSP)/Source/TransformFunctions/arm_rfft_fast_f32.c
+C_SOURCES += $(CMSIS_DSP)/Source/CommonTables/arm_common_tables.c
+endif
+ifeq ($(BUNGEE_CMSIS_VECTORS),1)
+C_SOURCES += $(CMSIS_DSP)/Source/BasicMathFunctions/arm_mult_f32.c
+C_SOURCES += $(CMSIS_DSP)/Source/BasicMathFunctions/arm_add_f32.c
+endif
 ifeq ($(filter $(BUNGEE_SYNTHESIS_HOP_ADJUST),-1 0 1),)
 $(error BUNGEE_SYNTHESIS_HOP_ADJUST must be -1, 0, or 1)
 endif
@@ -83,3 +112,5 @@ DAISYSP_DIR = $(AURORA_SDK_DIR)/libs/DaisySP/
 SYSTEM_FILES_DIR = $(LIBDAISY_DIR)/core
 
 include $(SYSTEM_FILES_DIR)/Makefile
+
+CPPFLAGS += -fwrapv

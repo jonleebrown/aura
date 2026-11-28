@@ -214,6 +214,35 @@ For a true left-voice-only comparison, run
 The right output and right-channel looper processing are disabled, unlike L
 mode in the normal firmware, which only selects the channel for record/erase.
 
+The Bungee submodule has opt-in scalar math experiments. To build all three
+with a fresh build directory:
+
+```sh
+BUNGEE_UNIT_PHASE=1 BUNGEE_FAST_ATAN2=1 BUNGEE_COMPACT_PARTIALS=1 \
+  BUILD_DIR=build-bungee-phase-experiment ./scripts/build-aurora.sh
+```
+
+Each flag defaults to `0` and may be enabled independently. The following
+additional diagnostic flags are also available:
+
+* `BUNGEE_CMSIS_FFT=1` selects CMSIS real FFTs for supported lengths.
+  The synthetic impulse-train host comparison exceeds the fidelity threshold,
+  so this is not yet a validated replacement.
+* `BUNGEE_CMSIS_VECTORS=1` uses CMSIS for analysis window multiplication and
+  synthesis overlap-add.
+* `BUNGEE_INTERNAL_SCRATCH=1` puts the two adapter input buffers in internal
+  RAM_D2 instead of SDRAM, using about 128 KiB there. It does not move Bungee's
+  heap, FFT scratch or hot code into DTCM/ITCM.
+
+Use a distinct
+`BUILD_DIR` whenever changing flags, since the Makefile does not track flag
+changes in existing object files. `BUNGEE_FAST_ATAN2` is an approximation;
+it passed the current synthetic comparison but needs listening tests.
+None of these options has been timed or listening-tested on hardware. The
+RAM_D2 linker fragment currently produces region declaration/redeclaration
+warnings, even though the experimental build links. See
+`lib/bungee/README.md` for the host comparison and optional WAV exports.
+
 To compare Bungee's forward-only streaming API at unity speed and pitch, run
 `CPU_LOAD_DIAGNOSTIC=1 BUNGEE_LEFT_ONLY_DIAGNOSTIC=1 BUNGEE_STREAMING_DIAGNOSTIC=1 BUILD_DIR=build-bungee-streaming-cpu ./scripts/flash-aurora-dfu.sh`.
 The diagnostic feeds Bungee in 48-frame blocks and pauses stream processing

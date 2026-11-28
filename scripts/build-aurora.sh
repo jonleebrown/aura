@@ -52,4 +52,10 @@ exec make -C "$repo_root" aurora \
     "BUNGEE_SYNTHESIS_HOP_ADJUST=$bungee_synthesis_hop_adjust" \
     "BUNGEE_STREAMING_DIAGNOSTIC=$bungee_streaming_diagnostic" \
     "BUNGEE_LOW_RATE_DIAGNOSTIC=$bungee_low_rate_diagnostic" \
-    "BUNGEE_LOW_RATE_HZ=$bungee_low_rate_hz"
+    "BUNGEE_LOW_RATE_HZ=$bungee_low_rate_hz" \
+    "BUNGEE_UNIT_PHASE=${BUNGEE_UNIT_PHASE:-0}" \
+    "BUNGEE_FAST_ATAN2=${BUNGEE_FAST_ATAN2:-0}" \
+    "BUNGEE_COMPACT_PARTIALS=${BUNGEE_COMPACT_PARTIALS:-0}" \
+    "BUNGEE_CMSIS_FFT=${BUNGEE_CMSIS_FFT:-0}" \
+    "BUNGEE_CMSIS_VECTORS=${BUNGEE_CMSIS_VECTORS:-0}" \
+    "BUNGEE_INTERNAL_SCRATCH=${BUNGEE_INTERNAL_SCRATCH:-0}"
