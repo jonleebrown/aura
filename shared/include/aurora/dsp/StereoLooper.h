@@ -210,6 +210,21 @@ class StereoLooper
              ? voices_[0].MaxGrainCycles()
              : voices_[1].MaxGrainCycles();
     }
+#if defined(KARMA_BUNGEE_STALL_DIAGNOSTIC)
+    uint32_t MaxBungeeInputCycles() const
+    {
+        return voices_[0].MaxInputCycles() > voices_[1].MaxInputCycles()
+             ? voices_[0].MaxInputCycles()
+             : voices_[1].MaxInputCycles();
+    }
+    uint32_t MaxBungeeAnalysisSynthesisCycles() const
+    {
+        return voices_[0].MaxAnalysisSynthesisCycles()
+                   > voices_[1].MaxAnalysisSynthesisCycles()
+             ? voices_[0].MaxAnalysisSynthesisCycles()
+             : voices_[1].MaxAnalysisSynthesisCycles();
+    }
+#endif
 
     bool TakeClearCompleted()
     {
@@ -881,7 +896,9 @@ class StereoLooper
                     state.loopEnded = true;
                 }
                 state.writePosition = WrapPosition(next, loopLength);
-#if defined(KARMA_BUNGEE_BYPASS)
+#if defined(KARMA_BUNGEE_BYPASS) \
+    || defined(KARMA_BUNGEE_DIRECT_MONITOR_DURING_RECORDING) \
+    || defined(KARMA_BUNGEE_ASYNC_DIAGNOSTIC)
                 state.phase = static_cast<float>(state.writePosition
                                                  / loopLength);
 #endif

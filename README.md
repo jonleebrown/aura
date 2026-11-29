@@ -214,6 +214,28 @@ For a true left-voice-only comparison, run
 The right output and right-channel looper processing are disabled, unlike L
 mode in the normal firmware, which only selects the channel for record/erase.
 
+For diagnosing loop-buffer memory independently of Bungee, the bypass can use
+a half-second maximum loop (`SHORT_LOOP_DIAGNOSTIC=1`). Compare it first in
+SDRAM, then in RAM_D2 with `INTERNAL_LOOP_DIAGNOSTIC=1`:
+
+```sh
+CPU_LOAD_DIAGNOSTIC=1 BUNGEE_LEFT_ONLY_DIAGNOSTIC=1 BUNGEE_BYPASS=1 \
+  SHORT_LOOP_DIAGNOSTIC=1 AUDIO_BLOCK_SIZE=256 BUILD_DIR=build-loop-short-sdram \
+  ./scripts/flash-aurora-dfu.sh
+CPU_LOAD_DIAGNOSTIC=1 BUNGEE_LEFT_ONLY_DIAGNOSTIC=1 BUNGEE_BYPASS=1 \
+  SHORT_LOOP_DIAGNOSTIC=1 INTERNAL_LOOP_DIAGNOSTIC=1 AUDIO_BLOCK_SIZE=256 \
+  BUILD_DIR=build-loop-short-internal ./scripts/flash-aurora-dfu.sh
+```
+
+Clear and record the same short sound after each flash. This is a diagnostic,
+not the normal firmware: clips are limited to half a second, loop contents do
+not persist across flashes, and the internal build uses about 192 KB of RAM_D2.
+The internal-memory linker fragment emits region declaration warnings.
+For an address-sensitive SDRAM comparison, add
+`HIGH_SDRAM_LOOP_DIAGNOSTIC=1` to the short SDRAM build; this reserves unused
+space before the short buffers so the left buffer starts at the same address
+as in the 40-second bypass build. This diagnostic requires Bungee bypass.
+
 The Bungee submodule has opt-in scalar math experiments. To build all three
 with a fresh build directory:
 
@@ -257,6 +279,15 @@ The diagnostic applies a low-pass filter before decimating loop input and
 linearly interpolates Bungee output back to 48 kHz. This reduces loop
 bandwidth above approximately 10.8 kHz and is not the normal firmware mode.
 Run `make test-low-rate` to check the host adapter.
+For a record/release regression using a three-second synthetic melody, run
+`make test-record-playback`. It compares the low-rate loop with the captured
+source after the initial fade and after wrapping, repeats after clearing, and
+also reports the direct bypass's error. It uses scalar PFFFT and scalar Eigen;
+it cannot reproduce device timing or establish the quality of real recordings.
+As currently written, the second take fails the fixed-alignment check: on the
+Mac its best wider alignment is approximately 771 samples later. The bypass
+also exhibits substantial drift against the capture, so it is reported but
+not treated as the timing reference. The test deliberately returns nonzero.
 
 To try the 24 kHz path with Blur and Reflect controlling Bungee speed and
 pitch, add `BUNGEE_KNOB_MAPPING=1` to the build. Blur maps continuously from
@@ -270,12 +301,35 @@ To diagnose distortion that begins during recording, add
 for monitoring while recording and resumes Bungee playback when recording
 ends; it does not change the recorded input path. For example:
 `CPU_LOAD_DIAGNOSTIC=1 BUNGEE_LEFT_ONLY_DIAGNOSTIC=1 BUNGEE_LOW_RATE_DIAGNOSTIC=1 BUNGEE_KNOB_MAPPING=1 BUNGEE_DIRECT_MONITOR_DURING_RECORDING=1 BUILD_DIR=build-bungee-24k-record-monitor ./scripts/flash-aurora-dfu.sh`.
+The direct monitoring and async recording read-head regression is
+`make test-direct-monitor`.
 
 To distinguish Bungee reset/preroll cost from grain-generation cost, add
 `BUNGEE_STAGE_TIMING_DIAGNOSTIC=1`. LED 2 turns red if the maximum measured
 reset/preroll takes at least 80% of one callback budget; LED 3 turns amber if
 grain generation reaches the same threshold. This diagnostic requires
 `CPU_LOAD_DIAGNOSTIC=1`.
+
+For the callback/foreground stall investigation, additionally set
+`BUNGEE_STALL_DIAGNOSTIC=1` along with both timing and CPU diagnostics. The
+four numbered LEDs are repurposed and their indications latch until restart:
+
+- LED 1 red: the foreground observed no completed callback for 100 ms after
+  at least one callback had completed.
+- LED 2 red: a completed callback reached its full time budget.
+- LED 3 red/green/blue: respectively, input-grain preparation,
+  analysis+synthesis, or Bungee `preroll` took at least 25% of a callback
+  budget in one call. Colors combine when more than one threshold is hit.
+- LED 4 red: a callback observed no foreground progress for 100 ms after
+  the foreground had started.
+
+The 256-frame, 48 kHz budget is about 5.33 ms, so the per-stage threshold is
+about 1.33 ms. The stage maxima are individual calls, not totals across a
+callback. LED updates require the foreground to run; a complete lockup may
+prevent a warning from being displayed. The measurements can themselves add
+overhead, and the 100 ms watchdog observations cannot determine the cause of
+a stall. Exercise and read the indicators after turning the loop level down.
+The portable progress watchdog checks run with `make test-progress-watchdog`.
 
 For an experimental scheduled background-worker test, add
 `BUNGEE_ASYNC_DIAGNOSTIC=1`. Bungee generation runs in a low-priority PendSV

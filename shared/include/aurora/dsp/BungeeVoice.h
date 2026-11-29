@@ -244,6 +244,10 @@ class BungeeVoice
 
     uint32_t MaxResetCycles() const { return maxResetCycles_; }
     uint32_t MaxGrainCycles() const { return maxGrainCycles_; }
+#if defined(KARMA_BUNGEE_STALL_DIAGNOSTIC)
+    uint32_t MaxInputCycles() const { return maxInputCycles_; }
+    uint32_t MaxAnalysisSynthesisCycles() const { return maxAnalysisSynthesisCycles_; }
+#endif
     uint32_t AsyncUnderruns() const
     {
 #if defined(KARMA_BUNGEE_ASYNC_DIAGNOSTIC)
@@ -651,6 +655,9 @@ class BungeeVoice
             return false;
         }
 
+#if defined(KARMA_BUNGEE_STALL_DIAGNOSTIC)
+        const uint32_t inputStartCycles = ReadCycleCounter();
+#endif
         for (int i = 0; i < count; ++i)
         {
             const double loopPosition = Wrap(
@@ -670,9 +677,16 @@ class BungeeVoice
 #endif
         }
 
+#if defined(KARMA_BUNGEE_STALL_DIAGNOSTIC)
+        RecordMaxCycles(maxInputCycles_, inputStartCycles);
+        const uint32_t analysisStartCycles = ReadCycleCounter();
+#endif
         stretcher_->analyseGrain(input_, 1);
         Bungee::OutputChunk output{};
         stretcher_->synthesiseGrain(output);
+#if defined(KARMA_BUNGEE_STALL_DIAGNOSTIC)
+        RecordMaxCycles(maxAnalysisSynthesisCycles_, analysisStartCycles);
+#endif
         const auto* begin = output.request[Bungee::OutputChunk::begin];
         const auto* end = output.request[Bungee::OutputChunk::end];
         const bool validRequests = begin != nullptr && end != nullptr
@@ -727,6 +741,10 @@ class BungeeVoice
 #endif
     volatile uint32_t maxResetCycles_ = 0;
     volatile uint32_t maxGrainCycles_ = 0;
+#if defined(KARMA_BUNGEE_STALL_DIAGNOSTIC)
+    volatile uint32_t maxInputCycles_ = 0;
+    volatile uint32_t maxAnalysisSynthesisCycles_ = 0;
+#endif
 #if defined(KARMA_BUNGEE_ASYNC_DIAGNOSTIC)
     static_assert(std::atomic<float>::is_always_lock_free);
     std::atomic<bool> asyncEnabled_{false};
