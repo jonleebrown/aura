@@ -13,6 +13,11 @@ constexpr std::size_t sampleRate = 48000;
 constexpr std::size_t capacity = 40 * sampleRate;
 constexpr std::size_t blockSize = 256;
 constexpr std::size_t recordedFrames = 563 * blockSize;
+#if defined(KARMA_TEST_MULTIPLE_PASSES)
+constexpr std::size_t playbackFrames = 3 * recordedFrames;
+#else
+constexpr std::size_t playbackFrames = recordedFrames + sampleRate / 2;
+#endif
 constexpr double pi = 3.14159265358979323846;
 
 void Require(bool condition, const char* message)
@@ -64,7 +69,6 @@ void RenderTake(aurora::dsp::StereoLooper& looper, std::vector<float>& left,
     p.length = p.regionLength = static_cast<float>(recordedFrames) / capacity;
     p.inputLevel = 0.0f;
     p.loopLevel = 1.0f;
-    constexpr std::size_t playbackFrames = recordedFrames + sampleRate / 2;
     std::vector<float> rendered;
     rendered.reserve(playbackFrames);
     for (std::size_t base = 0; base < playbackFrames; base += blockSize)
@@ -96,8 +100,10 @@ int main(int argc, char** argv)
     Require(looper.Initialize(left.data(), right.data(), capacity, 0),
             "initialize looper");
     RenderTake(looper, left, 0, output);
+#if !defined(KARMA_TEST_MULTIPLE_PASSES)
     looper.Clear();
     RenderTake(looper, left, 1, output);
+#endif
     Require(std::fclose(output) == 0, "close playback output");
     return 0;
 }

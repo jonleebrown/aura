@@ -4,6 +4,9 @@
 #if defined(KARMA_BUNGEE_STALL_DIAGNOSTIC)
 #include "aurora/dsp/ProgressWatchdog.h"
 #endif
+#if defined(KARMA_CALLBACK_DEADLINE_DIAGNOSTIC)
+#include "aurora/dsp/CallbackDeadlineProbe.h"
+#endif
 #include "LoopWavStore.h"
 
 #include <cmath>
@@ -38,6 +41,12 @@ CpuLoadMeter cpuLoadMeter;
 #if defined(KARMA_BUNGEE_STALL_DIAGNOSTIC)
 constexpr uint32_t coreClockHz = 480000000U;
 aurora::dsp::ProgressWatchdog progressWatchdog(coreClockHz / 10U);
+#endif
+#if defined(KARMA_CALLBACK_DEADLINE_DIAGNOSTIC)
+constexpr uint32_t deadlineBudgetCycles = 480000000U / 48000U * KARMA_AUDIO_BLOCK_SIZE;
+constexpr uint32_t deadlineBlocks = (2U * 48000U + KARMA_AUDIO_BLOCK_SIZE - 1U)
+                                  / KARMA_AUDIO_BLOCK_SIZE;
+aurora::dsp::CallbackDeadlineProbe deadlineProbe(deadlineBudgetCycles, deadlineBlocks);
 #endif
 // USB loop persistence is parked for later experimentation; keep all USB
 // storage access disabled in the normal firmware.
@@ -871,10 +880,24 @@ void UpdateChannelLeds()
     hardware.SetLed(LED_3, 0.0f, 0.0f, rightLoopRestart ? 1.0f : 0.0f);
     hardware.SetLed(LED_4, 0.0f, 0.0f, rightSelected ? 1.0f : 0.0f);
 }
+#if defined(KARMA_CALLBACK_DEADLINE_DIAGNOSTIC) \
+    && defined(KARMA_BUNGEE_STAGE_TIMING_DIAGNOSTIC)
+void SetProfileLed(Leds led, uint64_t cycles, uint64_t budget)
+{
+    const unsigned band = aurora::dsp::CallbackLoadBand(cycles, budget);
+    hardware.SetLed(led,
+                    band >= 2 ? 1.0f : 0.0f,
+                    band == 1 || band == 2 ? 1.0f : 0.0f,
+                    band == 4 ? 1.0f : 0.0f);
+}
+#endif
 void AudioCallback(AudioHandle::InputBuffer input,
                    AudioHandle::OutputBuffer output,
                    size_t frameCount)
 {
+#if defined(KARMA_CALLBACK_DEADLINE_DIAGNOSTIC)
+    const uint32_t callbackStartCycles = DWT->CYCCNT;
+#endif
 #if defined(KARMA_BUNGEE_STALL_DIAGNOSTIC)
     progressWatchdog.CallbackStarted(DWT->CYCCNT);
 #endif
@@ -1008,7 +1031,7 @@ void AudioCallback(AudioHandle::InputBuffer input,
     const bool rightActive = controlState.IsChannelActive(1);
     const bool normalErase = eraseHeld && !fullErase;
     const bool finishCapturedWindow = captured_window_pending && !recordHeld;
-    const auto leftParameters = MakeLooperParameters(0,
+    auto leftParameters = MakeLooperParameters(0,
                                                       leftActive,
                                                       recordHeld,
                                                       normalErase,
@@ -1016,7 +1039,7 @@ void AudioCallback(AudioHandle::InputBuffer input,
                                                       shiftRecordActive
                                                           || emptyBufferRecordActive,
                                                       finishCapturedWindow);
-    const auto rightParameters = MakeLooperParameters(1,
+    auto rightParameters = MakeLooperParameters(1,
                                                        rightActive,
                                                        recordHeld,
                                                        normalErase,
@@ -1024,6 +1047,30 @@ void AudioCallback(AudioHandle::InputBuffer input,
                                                        shiftRecordActive
                                                            || emptyBufferRecordActive,
                                                        finishCapturedWindow);
+#if defined(KARMA_CALLBACK_DEADLINE_DIAGNOSTIC)
+    const bool measureCallback = !deadlineProbe.Finished() && !recordHeld
+                             && !fullErase && workingLoopSamples > 0
+                             && (leftParameters.loopLevel > 0.02f
+                                 || rightParameters.loopLevel > 0.02f);
+    if (measureCallback)
+    {
+#if defined(KARMA_BUNGEE_STAGE_TIMING_DIAGNOSTIC)
+        if (!deadlineProbe.Started())
+            looper.ResetMeasuredStageCycles();
+#endif
+        deadlineProbe.Start(callbackStartCycles);
+    }
+    else
+        deadlineProbe.Pause();
+#if defined(KARMA_BUNGEE_STAGE_TIMING_DIAGNOSTIC)
+    looper.SetStageMeasurementEnabled(measureCallback);
+#endif
+    if (deadlineProbe.Finished())
+    {
+        leftParameters.loopLevel = 0.0f;
+        rightParameters.loopLevel = 0.0f;
+    }
+#endif
     looper.ProcessBlock(input[0],
                         input[1],
                         output[0],
@@ -1046,6 +1093,10 @@ void AudioCallback(AudioHandle::InputBuffer input,
     clearing_status = looper.IsClearing();
 #if defined(KARMA_CPU_LOAD_DIAGNOSTIC)
     cpuLoadMeter.OnBlockEnd();
+#endif
+#if defined(KARMA_CALLBACK_DEADLINE_DIAGNOSTIC)
+    if (measureCallback)
+        deadlineProbe.Complete(DWT->CYCCNT);
 #endif
 #if defined(KARMA_BUNGEE_STALL_DIAGNOSTIC)
     progressWatchdog.CallbackCompleted(DWT->CYCCNT);
@@ -1100,7 +1151,8 @@ int main(void)
 #if defined(KARMA_BUNGEE_ASYNC_DIAGNOSTIC)
     NVIC_SetPriority(PendSV_IRQn, 0x0F);
 #endif
-#if defined(KARMA_BUNGEE_STAGE_TIMING_DIAGNOSTIC)
+#if defined(KARMA_BUNGEE_STAGE_TIMING_DIAGNOSTIC) \
+    || defined(KARMA_CALLBACK_DEADLINE_DIAGNOSTIC)
     CoreDebug->DEMCR =
         CoreDebug->DEMCR | CoreDebug_DEMCR_TRCENA_Msk;
     DWT->CYCCNT = 0;
@@ -1185,13 +1237,33 @@ int main(void)
                         erasing_status || clearing_status ? 1.0f : 0.0f);
 #if defined(KARMA_CPU_LOAD_DIAGNOSTIC)
 #if !defined(KARMA_BUNGEE_STAGE_TIMING_DIAGNOSTIC) \
+    && !defined(KARMA_CALLBACK_DEADLINE_DIAGNOSTIC) \
     && !defined(KARMA_BUNGEE_ASYNC_DIAGNOSTIC)
         const float averageCpuLoad = cpuLoadMeter.GetAvgCpuLoad();
         const float maximumCpuLoad = cpuLoadMeter.GetMaxCpuLoad();
         const bool highAverageCpuLoad =
             std::isfinite(averageCpuLoad) && averageCpuLoad >= 0.8f;
 #endif
-#if defined(KARMA_BUNGEE_STALL_DIAGNOSTIC)
+#if defined(KARMA_CALLBACK_DEADLINE_DIAGNOSTIC)
+        const bool finished = deadlineProbe.Finished();
+        hardware.SetLed(LED_1, 0.0f, finished ? 1.0f : 0.0f, 0.0f);
+#if defined(KARMA_BUNGEE_STAGE_TIMING_DIAGNOSTIC)
+        const uint64_t total = finished ? deadlineProbe.TotalCycles() : 0;
+        const uint64_t budget = finished ? deadlineProbe.TotalBudgetCycles() : 0;
+        const uint64_t analysisCycles = finished ? looper.MeasuredAnalysisCycles() : 0;
+        const uint64_t synthesisCycles = finished ? looper.MeasuredSynthesisCycles() : 0;
+        const uint64_t measured = analysisCycles + synthesisCycles;
+        SetProfileLed(LED_2, analysisCycles, budget);
+        SetProfileLed(LED_3, synthesisCycles, budget);
+        SetProfileLed(LED_4, total > measured ? total - measured : 0, budget);
+#else
+        hardware.SetLed(LED_2, finished && deadlineProbe.OverBudget() ? 1.0f : 0.0f, 0.0f, 0.0f);
+        hardware.SetLed(LED_3, finished && deadlineProbe.LongGap() ? 1.0f : 0.0f,
+                        finished && deadlineProbe.LongGap() ? 0.35f : 0.0f, 0.0f);
+        hardware.SetLed(LED_4, finished && deadlineProbe.HighAverage() ? 1.0f : 0.0f,
+                        finished && deadlineProbe.HighAverage() ? 0.35f : 0.0f, 0.0f);
+#endif
+#elif defined(KARMA_BUNGEE_STALL_DIAGNOSTIC)
         constexpr uint32_t blockBudgetCycles =
             coreClockHz / sampleRate * KARMA_AUDIO_BLOCK_SIZE;
         constexpr uint32_t stageWarningCycles = blockBudgetCycles / 4U;

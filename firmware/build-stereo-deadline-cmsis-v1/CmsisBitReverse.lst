@@ -1,0 +1,197 @@
+ARM GAS  /var/folders/5k/4f4bd4s53799x6g80pw__chw0000gn/T//cc0CWvzC.s 			page 1
+
+
+   1              		.cpu cortex-m7
+   2              		.arch armv7e-m
+   3              		.fpu fpv5-d16
+   4              		.eabi_attribute 28, 1
+   5              		.eabi_attribute 20, 1
+   6              		.eabi_attribute 21, 1
+   7              		.eabi_attribute 23, 3
+   8              		.eabi_attribute 24, 1
+   9              		.eabi_attribute 25, 1
+  10              		.eabi_attribute 26, 1
+  11              		.eabi_attribute 30, 2
+  12              		.eabi_attribute 34, 1
+  13              		.eabi_attribute 18, 4
+  14              		.file	"CmsisBitReverse.c"
+  15              		.text
+  16              	.Ltext0:
+  17              		.cfi_sections	.debug_frame
+  18              		.section	.text.arm_bitreversal_32,"ax",%progbits
+  19              		.align	1
+  20              		.p2align 2,,3
+  21              		.global	arm_bitreversal_32
+  22              		.syntax unified
+  23              		.thumb
+  24              		.thumb_func
+  26              	arm_bitreversal_32:
+  27              	.LVL0:
+  28              	.LFB320:
+  29              		.file 1 "../lib/bungee/src/CmsisBitReverse.c"
+   1:../lib/bungee/src/CmsisBitReverse.c **** /* SPDX-License-Identifier: MPL-2.0 */
+   2:../lib/bungee/src/CmsisBitReverse.c **** #include <stdint.h>
+   3:../lib/bungee/src/CmsisBitReverse.c **** #include <string.h>
+   4:../lib/bungee/src/CmsisBitReverse.c **** 
+   5:../lib/bungee/src/CmsisBitReverse.c **** void arm_bitreversal_32(uint32_t *data, uint16_t length, const uint16_t *table)
+   6:../lib/bungee/src/CmsisBitReverse.c **** {
+  30              		.loc 1 6 1 view -0
+  31              		.cfi_startproc
+  32              		@ args = 0, pretend = 0, frame = 16
+  33              		@ frame_needed = 0, uses_anonymous_args = 0
+   7:../lib/bungee/src/CmsisBitReverse.c **** 	unsigned char *bytes = (unsigned char *)data;
+  34              		.loc 1 7 2 view .LVU1
+   8:../lib/bungee/src/CmsisBitReverse.c **** 	for (uint16_t i = 0; i < length; i += 2)
+  35              		.loc 1 8 2 view .LVU2
+  36              	.LBB2:
+  37              		.loc 1 8 7 view .LVU3
+  38              		.loc 1 8 23 view .LVU4
+  39              		.loc 1 8 2 is_stmt 0 view .LVU5
+  40 0000 71B3     		cbz	r1, .L9
+  41 0002 0346     		mov	r3, r0
+  42              		.loc 1 8 16 view .LVU6
+  43 0004 4FF0000C 		mov	ip, #0
+  44              	.LBE2:
+   6:../lib/bungee/src/CmsisBitReverse.c **** 	unsigned char *bytes = (unsigned char *)data;
+  45              		.loc 1 6 1 view .LVU7
+  46 0008 2DE9F041 		push	{r4, r5, r6, r7, r8, lr}
+  47              		.cfi_def_cfa_offset 24
+  48              		.cfi_offset 4, -24
+  49              		.cfi_offset 5, -20
+ARM GAS  /var/folders/5k/4f4bd4s53799x6g80pw__chw0000gn/T//cc0CWvzC.s 			page 2
+
+
+  50              		.cfi_offset 6, -16
+  51              		.cfi_offset 7, -12
+  52              		.cfi_offset 8, -8
+  53              		.cfi_offset 14, -4
+  54 000c 8846     		mov	r8, r1
+  55 000e 84B0     		sub	sp, sp, #16
+  56              		.cfi_def_cfa_offset 40
+  57              	.LVL1:
+  58              	.L3:
+  59              	.LBB7:
+  60              	.LBB3:
+   9:../lib/bungee/src/CmsisBitReverse.c **** 	{
+  10:../lib/bungee/src/CmsisBitReverse.c **** 		uint32_t a[2], b[2];
+  61              		.loc 1 10 3 is_stmt 1 discriminator 3 view .LVU8
+  11:../lib/bungee/src/CmsisBitReverse.c **** 		memcpy(a, bytes + table[i], sizeof(a));
+  62              		.loc 1 11 3 discriminator 3 view .LVU9
+  63              		.loc 1 11 26 is_stmt 0 discriminator 3 view .LVU10
+  64 0010 32F81C60 		ldrh	r6, [r2, ip, lsl #1]
+  65 0014 4FEA4C04 		lsl	r4, ip, #1
+  66              		.loc 1 11 3 discriminator 3 view .LVU11
+  67 0018 EE46     		mov	lr, sp
+  12:../lib/bungee/src/CmsisBitReverse.c **** 		memcpy(b, bytes + table[i + 1], sizeof(b));
+  68              		.loc 1 12 3 discriminator 3 view .LVU12
+  69 001a 02AD     		add	r5, sp, #8
+  11:../lib/bungee/src/CmsisBitReverse.c **** 		memcpy(a, bytes + table[i], sizeof(a));
+  70              		.loc 1 11 19 discriminator 3 view .LVU13
+  71 001c 9F19     		adds	r7, r3, r6
+  11:../lib/bungee/src/CmsisBitReverse.c **** 		memcpy(a, bytes + table[i], sizeof(a));
+  72              		.loc 1 11 3 discriminator 3 view .LVU14
+  73 001e 9859     		ldr	r0, [r3, r6]	@ unaligned
+  74              		.loc 1 12 26 discriminator 3 view .LVU15
+  75 0020 0234     		adds	r4, r4, #2
+  76              	.LBE3:
+   8:../lib/bungee/src/CmsisBitReverse.c **** 	{
+  77              		.loc 1 8 37 discriminator 3 view .LVU16
+  78 0022 0CF1020C 		add	ip, ip, #2
+  79              	.LVL2:
+  80              	.LBB4:
+  11:../lib/bungee/src/CmsisBitReverse.c **** 		memcpy(a, bytes + table[i], sizeof(a));
+  81              		.loc 1 11 3 discriminator 3 view .LVU17
+  82 0026 7968     		ldr	r1, [r7, #4]	@ unaligned
+  83              	.LBE4:
+   8:../lib/bungee/src/CmsisBitReverse.c **** 	{
+  84              		.loc 1 8 37 discriminator 3 view .LVU18
+  85 0028 1FFA8CFC 		uxth	ip, ip
+  86              	.LBB5:
+  11:../lib/bungee/src/CmsisBitReverse.c **** 		memcpy(a, bytes + table[i], sizeof(a));
+  87              		.loc 1 11 3 discriminator 3 view .LVU19
+  88 002c AEE80300 		stmia	lr!, {r0, r1}
+  89              		.loc 1 12 3 is_stmt 1 discriminator 3 view .LVU20
+  90              		.loc 1 12 26 is_stmt 0 discriminator 3 view .LVU21
+  91 0030 115B     		ldrh	r1, [r2, r4]
+  92              	.LBE5:
+   8:../lib/bungee/src/CmsisBitReverse.c **** 	{
+  93              		.loc 1 8 2 discriminator 3 view .LVU22
+  94 0032 E045     		cmp	r8, ip
+  95              	.LBB6:
+ARM GAS  /var/folders/5k/4f4bd4s53799x6g80pw__chw0000gn/T//cc0CWvzC.s 			page 3
+
+
+  96              		.loc 1 12 19 discriminator 3 view .LVU23
+  97 0034 03EB010E 		add	lr, r3, r1
+  98              		.loc 1 12 3 discriminator 3 view .LVU24
+  99 0038 5858     		ldr	r0, [r3, r1]	@ unaligned
+ 100 003a DEF80410 		ldr	r1, [lr, #4]	@ unaligned
+  13:../lib/bungee/src/CmsisBitReverse.c **** 		memcpy(bytes + table[i], b, sizeof(b));
+  14:../lib/bungee/src/CmsisBitReverse.c **** 		memcpy(bytes + table[i + 1], a, sizeof(a));
+ 101              		.loc 1 14 3 discriminator 3 view .LVU25
+ 102 003e EE46     		mov	lr, sp
+  12:../lib/bungee/src/CmsisBitReverse.c **** 		memcpy(bytes + table[i], b, sizeof(b));
+ 103              		.loc 1 12 3 discriminator 3 view .LVU26
+ 104 0040 03C5     		stmia	r5!, {r0, r1}
+  13:../lib/bungee/src/CmsisBitReverse.c **** 		memcpy(bytes + table[i], b, sizeof(b));
+ 105              		.loc 1 13 3 is_stmt 1 discriminator 3 view .LVU27
+ 106 0042 02AD     		add	r5, sp, #8
+ 107 0044 03CD     		ldmia	r5!, {r0, r1}
+ 108 0046 9851     		str	r0, [r3, r6]	@ unaligned
+ 109 0048 7960     		str	r1, [r7, #4]	@ unaligned
+ 110              		.loc 1 14 3 discriminator 3 view .LVU28
+ 111              		.loc 1 14 23 is_stmt 0 discriminator 3 view .LVU29
+ 112 004a 145B     		ldrh	r4, [r2, r4]
+ 113              		.loc 1 14 3 discriminator 3 view .LVU30
+ 114 004c BEE80300 		ldmia	lr!, {r0, r1}
+ 115              		.loc 1 14 16 discriminator 3 view .LVU31
+ 116 0050 03EB0405 		add	r5, r3, r4
+ 117              		.loc 1 14 3 discriminator 3 view .LVU32
+ 118 0054 1851     		str	r0, [r3, r4]	@ unaligned
+ 119 0056 6960     		str	r1, [r5, #4]	@ unaligned
+ 120              	.LBE6:
+   8:../lib/bungee/src/CmsisBitReverse.c **** 	{
+ 121              		.loc 1 8 35 is_stmt 1 discriminator 3 view .LVU33
+ 122              	.LVL3:
+   8:../lib/bungee/src/CmsisBitReverse.c **** 	{
+ 123              		.loc 1 8 23 discriminator 3 view .LVU34
+   8:../lib/bungee/src/CmsisBitReverse.c **** 	{
+ 124              		.loc 1 8 2 is_stmt 0 discriminator 3 view .LVU35
+ 125 0058 DAD8     		bhi	.L3
+ 126              	.LBE7:
+  15:../lib/bungee/src/CmsisBitReverse.c **** 	}
+  16:../lib/bungee/src/CmsisBitReverse.c **** }
+ 127              		.loc 1 16 1 view .LVU36
+ 128 005a 04B0     		add	sp, sp, #16
+ 129              		.cfi_def_cfa_offset 24
+ 130              		@ sp needed
+ 131 005c BDE8F081 		pop	{r4, r5, r6, r7, r8, pc}
+ 132              	.LVL4:
+ 133              	.L9:
+ 134              		.cfi_def_cfa_offset 0
+ 135              		.cfi_restore 4
+ 136              		.cfi_restore 5
+ 137              		.cfi_restore 6
+ 138              		.cfi_restore 7
+ 139              		.cfi_restore 8
+ 140              		.cfi_restore 14
+ 141              		.loc 1 16 1 view .LVU37
+ 142 0060 7047     		bx	lr
+ 143              		.cfi_endproc
+ARM GAS  /var/folders/5k/4f4bd4s53799x6g80pw__chw0000gn/T//cc0CWvzC.s 			page 4
+
+
+ 144              	.LFE320:
+ 146 0062 00BF     		.text
+ 147              	.Letext0:
+ 148              		.file 2 "/Library/DaisyToolchain/0.1.2/arm/arm-none-eabi/include/machine/_default_types.h"
+ 149              		.file 3 "/Library/DaisyToolchain/0.1.2/arm/arm-none-eabi/include/sys/_stdint.h"
+ARM GAS  /var/folders/5k/4f4bd4s53799x6g80pw__chw0000gn/T//cc0CWvzC.s 			page 5
+
+
+DEFINED SYMBOLS
+                            *ABS*:0000000000000000 CmsisBitReverse.c
+/var/folders/5k/4f4bd4s53799x6g80pw__chw0000gn/T//cc0CWvzC.s:19     .text.arm_bitreversal_32:0000000000000000 $t
+/var/folders/5k/4f4bd4s53799x6g80pw__chw0000gn/T//cc0CWvzC.s:26     .text.arm_bitreversal_32:0000000000000000 arm_bitreversal_32
+
+NO UNDEFINED SYMBOLS

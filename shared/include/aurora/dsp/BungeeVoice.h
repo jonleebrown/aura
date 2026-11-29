@@ -1,10 +1,14 @@
 #pragma once
 
 #include <bungee/Bungee.h>
+#if defined(KARMA_BUNGEE_ALIGNED_GRAIN_COPY)
+#include "AlignedGrainCopy.h"
+#endif
 #if defined(KARMA_BUNGEE_STREAMING_DIAGNOSTIC)
 #include <bungee/Stream.h>
 #endif
-#if defined(KARMA_BUNGEE_STAGE_TIMING_DIAGNOSTIC)
+#if defined(KARMA_BUNGEE_STAGE_TIMING_DIAGNOSTIC) \
+    || defined(KARMA_CALLBACK_DEADLINE_DIAGNOSTIC)
 #include "stm32h7xx.h"
 #endif
 
@@ -244,6 +248,17 @@ class BungeeVoice
 
     uint32_t MaxResetCycles() const { return maxResetCycles_; }
     uint32_t MaxGrainCycles() const { return maxGrainCycles_; }
+#if defined(KARMA_CALLBACK_DEADLINE_DIAGNOSTIC) \
+    && defined(KARMA_BUNGEE_STAGE_TIMING_DIAGNOSTIC)
+    void ResetMeasuredStageCycles()
+    {
+        measuredAnalysisCycles_ = 0;
+        measuredSynthesisCycles_ = 0;
+    }
+    void SetStageMeasurementEnabled(bool enabled) { measureStages_ = enabled; }
+    uint64_t MeasuredAnalysisCycles() const { return measuredAnalysisCycles_; }
+    uint64_t MeasuredSynthesisCycles() const { return measuredSynthesisCycles_; }
+#endif
 #if defined(KARMA_BUNGEE_STALL_DIAGNOSTIC)
     uint32_t MaxInputCycles() const { return maxInputCycles_; }
     uint32_t MaxAnalysisSynthesisCycles() const { return maxAnalysisSynthesisCycles_; }
@@ -481,7 +496,18 @@ class BungeeVoice
         return position < 0.0 ? position + length : position;
     }
 
-#if defined(KARMA_BUNGEE_STAGE_TIMING_DIAGNOSTIC)
+#if defined(KARMA_BUNGEE_ALIGNED_GRAIN_COPY) \
+    && !defined(KARMA_BUNGEE_LOW_RATE_DIAGNOSTIC)
+    static double WrapGrainPosition(double position, double length)
+    {
+        return position >= 0.0 && position < length
+             ? position
+             : Wrap(position, length);
+    }
+#endif
+
+#if defined(KARMA_BUNGEE_STAGE_TIMING_DIAGNOSTIC) \
+    || defined(KARMA_CALLBACK_DEADLINE_DIAGNOSTIC)
     static uint32_t ReadCycleCounter()
     {
         return DWT->CYCCNT;
@@ -658,12 +684,25 @@ class BungeeVoice
 #if defined(KARMA_BUNGEE_STALL_DIAGNOSTIC)
         const uint32_t inputStartCycles = ReadCycleCounter();
 #endif
+#if defined(KARMA_BUNGEE_ALIGNED_GRAIN_COPY) \
+    && !defined(KARMA_BUNGEE_LOW_RATE_DIAGNOSTIC)
+        if (!CopyAlignedGrain(buffer, regionFrames, windowStart, windowFrames,
+                              chunk.begin, count, input_))
+#endif
         for (int i = 0; i < count; ++i)
         {
+#if defined(KARMA_BUNGEE_ALIGNED_GRAIN_COPY) \
+    && !defined(KARMA_BUNGEE_LOW_RATE_DIAGNOSTIC)
+            const double loopPosition = WrapGrainPosition(
+                static_cast<double>(chunk.begin + i), windowFrames);
+            const double sourcePosition = WrapGrainPosition(
+                windowStart + loopPosition, static_cast<double>(regionFrames));
+#else
             const double loopPosition = Wrap(
                 static_cast<double>(chunk.begin + i), windowFrames);
             const double sourcePosition = Wrap(windowStart + loopPosition,
                                                static_cast<double>(regionFrames));
+#endif
 #if defined(KARMA_BUNGEE_LOW_RATE_DIAGNOSTIC)
             const auto sourceRegionFrames = static_cast<std::size_t>(
                 std::llround(regionFrames * sourceSamplesPerBungeeSample_));
@@ -679,13 +718,28 @@ class BungeeVoice
 
 #if defined(KARMA_BUNGEE_STALL_DIAGNOSTIC)
         RecordMaxCycles(maxInputCycles_, inputStartCycles);
+#endif
+#if defined(KARMA_BUNGEE_STALL_DIAGNOSTIC) \
+    || (defined(KARMA_CALLBACK_DEADLINE_DIAGNOSTIC) \
+        && defined(KARMA_BUNGEE_STAGE_TIMING_DIAGNOSTIC))
         const uint32_t analysisStartCycles = ReadCycleCounter();
 #endif
         stretcher_->analyseGrain(input_, 1);
+#if defined(KARMA_CALLBACK_DEADLINE_DIAGNOSTIC) \
+    && defined(KARMA_BUNGEE_STAGE_TIMING_DIAGNOSTIC)
+        const uint32_t synthesisStartCycles = ReadCycleCounter();
+        if (measureStages_)
+            measuredAnalysisCycles_ += synthesisStartCycles - analysisStartCycles;
+#endif
         Bungee::OutputChunk output{};
         stretcher_->synthesiseGrain(output);
 #if defined(KARMA_BUNGEE_STALL_DIAGNOSTIC)
         RecordMaxCycles(maxAnalysisSynthesisCycles_, analysisStartCycles);
+#endif
+#if defined(KARMA_CALLBACK_DEADLINE_DIAGNOSTIC) \
+    && defined(KARMA_BUNGEE_STAGE_TIMING_DIAGNOSTIC)
+        if (measureStages_)
+        measuredSynthesisCycles_ += ReadCycleCounter() - synthesisStartCycles;
 #endif
         const auto* begin = output.request[Bungee::OutputChunk::begin];
         const auto* end = output.request[Bungee::OutputChunk::end];
@@ -741,6 +795,12 @@ class BungeeVoice
 #endif
     volatile uint32_t maxResetCycles_ = 0;
     volatile uint32_t maxGrainCycles_ = 0;
+#if defined(KARMA_CALLBACK_DEADLINE_DIAGNOSTIC) \
+    && defined(KARMA_BUNGEE_STAGE_TIMING_DIAGNOSTIC)
+    uint64_t measuredAnalysisCycles_ = 0;
+    uint64_t measuredSynthesisCycles_ = 0;
+    bool measureStages_ = false;
+#endif
 #if defined(KARMA_BUNGEE_STALL_DIAGNOSTIC)
     volatile uint32_t maxInputCycles_ = 0;
     volatile uint32_t maxAnalysisSynthesisCycles_ = 0;

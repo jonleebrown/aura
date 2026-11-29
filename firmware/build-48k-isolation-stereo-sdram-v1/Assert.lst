@@ -1,0 +1,74 @@
+ARM GAS  /var/folders/5k/4f4bd4s53799x6g80pw__chw0000gn/T//cc8pA4XG.s 			page 1
+
+
+   1              		.cpu cortex-m7
+   2              		.arch armv7e-m
+   3              		.fpu fpv5-d16
+   4              		.eabi_attribute 28, 1
+   5              		.eabi_attribute 20, 1
+   6              		.eabi_attribute 21, 1
+   7              		.eabi_attribute 23, 3
+   8              		.eabi_attribute 24, 1
+   9              		.eabi_attribute 25, 1
+  10              		.eabi_attribute 26, 1
+  11              		.eabi_attribute 30, 2
+  12              		.eabi_attribute 34, 1
+  13              		.eabi_attribute 18, 4
+  14              		.file	"Assert.cpp"
+  15              		.text
+  16              	.Ltext0:
+  17              		.cfi_sections	.debug_frame
+  18              	.Letext0:
+  19              		.file 1 "/Library/DaisyToolchain/0.1.2/arm/arm-none-eabi/include/machine/_default_types.h"
+  20              		.file 2 "/Library/DaisyToolchain/0.1.2/arm/arm-none-eabi/include/sys/_stdint.h"
+  21              		.file 3 "/Library/DaisyToolchain/0.1.2/arm/arm-none-eabi/include/stdint.h"
+  22              		.file 4 "/Library/DaisyToolchain/0.1.2/arm/lib/gcc/arm-none-eabi/10.3.1/include/stddef.h"
+  23              		.file 5 "/Library/DaisyToolchain/0.1.2/arm/arm-none-eabi/include/c++/10.3.1/cmath"
+  24              		.file 6 "/Library/DaisyToolchain/0.1.2/arm/arm-none-eabi/include/c++/10.3.1/type_traits"
+  25              		.file 7 "/Library/DaisyToolchain/0.1.2/arm/arm-none-eabi/include/c++/10.3.1/concepts"
+  26              		.file 8 "/Library/DaisyToolchain/0.1.2/arm/arm-none-eabi/include/c++/10.3.1/arm-none-eabi/thumb/v7
+  27              		.file 9 "/Library/DaisyToolchain/0.1.2/arm/arm-none-eabi/include/c++/10.3.1/bits/iterator_concepts
+  28              		.file 10 "/Library/DaisyToolchain/0.1.2/arm/arm-none-eabi/include/c++/10.3.1/bits/range_access.h"
+  29              		.file 11 "/Library/DaisyToolchain/0.1.2/arm/arm-none-eabi/include/c++/10.3.1/compare"
+  30              		.file 12 "/Library/DaisyToolchain/0.1.2/arm/arm-none-eabi/include/c++/10.3.1/bits/exception_ptr.h"
+  31              		.file 13 "/Library/DaisyToolchain/0.1.2/arm/arm-none-eabi/include/c++/10.3.1/debug/debug.h"
+  32              		.file 14 "/Library/DaisyToolchain/0.1.2/arm/arm-none-eabi/include/c++/10.3.1/bits/std_abs.h"
+  33              		.file 15 "/Library/DaisyToolchain/0.1.2/arm/arm-none-eabi/include/c++/10.3.1/fenv.h"
+  34              		.file 16 "/Library/DaisyToolchain/0.1.2/arm/arm-none-eabi/include/c++/10.3.1/cfenv"
+  35              		.file 17 "/Library/DaisyToolchain/0.1.2/arm/arm-none-eabi/include/c++/10.3.1/cwchar"
+  36              		.file 18 "/Library/DaisyToolchain/0.1.2/arm/arm-none-eabi/include/c++/10.3.1/cstdint"
+  37              		.file 19 "/Library/DaisyToolchain/0.1.2/arm/arm-none-eabi/include/c++/10.3.1/clocale"
+  38              		.file 20 "/Library/DaisyToolchain/0.1.2/arm/arm-none-eabi/include/c++/10.3.1/cstdlib"
+  39              		.file 21 "/Library/DaisyToolchain/0.1.2/arm/arm-none-eabi/include/c++/10.3.1/bits/algorithmfwd.h"
+  40              		.file 22 "/Library/DaisyToolchain/0.1.2/arm/arm-none-eabi/include/c++/10.3.1/string_view"
+  41              		.file 23 "/Library/DaisyToolchain/0.1.2/arm/arm-none-eabi/include/c++/10.3.1/bits/basic_string.h"
+  42              		.file 24 "/Library/DaisyToolchain/0.1.2/arm/arm-none-eabi/include/c++/10.3.1/complex"
+  43              		.file 25 "/Library/DaisyToolchain/0.1.2/arm/arm-none-eabi/include/c++/10.3.1/cstdio"
+  44              		.file 26 "/Library/DaisyToolchain/0.1.2/arm/arm-none-eabi/include/c++/10.3.1/cwctype"
+  45              		.file 27 "/Library/DaisyToolchain/0.1.2/arm/arm-none-eabi/include/c++/10.3.1/cstdarg"
+  46              		.file 28 "/Library/DaisyToolchain/0.1.2/arm/arm-none-eabi/include/c++/10.3.1/bits/predefined_ops.h
+  47              		.file 29 "/Library/DaisyToolchain/0.1.2/arm/arm-none-eabi/include/sys/_types.h"
+  48              		.file 30 "/Library/DaisyToolchain/0.1.2/arm/arm-none-eabi/include/sys/reent.h"
+  49              		.file 31 "/Library/DaisyToolchain/0.1.2/arm/arm-none-eabi/include/sys/lock.h"
+  50              		.file 32 "/Library/DaisyToolchain/0.1.2/arm/arm-none-eabi/include/math.h"
+  51              		.file 33 "/Library/DaisyToolchain/0.1.2/arm/arm-none-eabi/include/stdlib.h"
+  52              		.file 34 "/Library/DaisyToolchain/0.1.2/arm/arm-none-eabi/include/c++/10.3.1/bits/ptr_traits.h"
+  53              		.file 35 "/Library/DaisyToolchain/0.1.2/arm/arm-none-eabi/include/c++/10.3.1/math.h"
+  54              		.file 36 "/Library/DaisyToolchain/0.1.2/arm/arm-none-eabi/include/sys/fenv.h"
+  55              		.file 37 "/Library/DaisyToolchain/0.1.2/arm/lib/gcc/arm-none-eabi/10.3.1/include/stdarg.h"
+  56              		.file 38 "/Library/DaisyToolchain/0.1.2/arm/arm-none-eabi/include/wchar.h"
+  57              		.file 39 "/Library/DaisyToolchain/0.1.2/arm/arm-none-eabi/include/locale.h"
+ARM GAS  /var/folders/5k/4f4bd4s53799x6g80pw__chw0000gn/T//cc8pA4XG.s 			page 2
+
+
+  58              		.file 40 "/Library/DaisyToolchain/0.1.2/arm/arm-none-eabi/include/stdio.h"
+  59              		.file 41 "/Library/DaisyToolchain/0.1.2/arm/arm-none-eabi/include/wctype.h"
+  60              		.file 42 "../lib/bungee/src/Assert.h"
+  61              		.file 43 "<built-in>"
+ARM GAS  /var/folders/5k/4f4bd4s53799x6g80pw__chw0000gn/T//cc8pA4XG.s 			page 3
+
+
+DEFINED SYMBOLS
+                            *ABS*:0000000000000000 Assert.cpp
+
+NO UNDEFINED SYMBOLS

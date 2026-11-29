@@ -210,6 +210,28 @@ class StereoLooper
              ? voices_[0].MaxGrainCycles()
              : voices_[1].MaxGrainCycles();
     }
+#if defined(KARMA_CALLBACK_DEADLINE_DIAGNOSTIC) \
+    && defined(KARMA_BUNGEE_STAGE_TIMING_DIAGNOSTIC)
+    void ResetMeasuredStageCycles()
+    {
+        voices_[0].ResetMeasuredStageCycles();
+        voices_[1].ResetMeasuredStageCycles();
+    }
+    void SetStageMeasurementEnabled(bool enabled)
+    {
+        voices_[0].SetStageMeasurementEnabled(enabled);
+        voices_[1].SetStageMeasurementEnabled(enabled);
+    }
+    uint64_t MeasuredAnalysisCycles() const
+    {
+        return voices_[0].MeasuredAnalysisCycles() + voices_[1].MeasuredAnalysisCycles();
+    }
+    uint64_t MeasuredSynthesisCycles() const
+    {
+        return voices_[0].MeasuredSynthesisCycles()
+             + voices_[1].MeasuredSynthesisCycles();
+    }
+#endif
 #if defined(KARMA_BUNGEE_STALL_DIAGNOSTIC)
     uint32_t MaxBungeeInputCycles() const
     {

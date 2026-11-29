@@ -296,6 +296,30 @@ Reflect maps from one octave down to one octave up, with its midpoint at 1x.
 For example:
 `CPU_LOAD_DIAGNOSTIC=1 BUNGEE_LEFT_ONLY_DIAGNOSTIC=1 BUNGEE_LOW_RATE_DIAGNOSTIC=1 BUNGEE_KNOB_MAPPING=1 BUILD_DIR=build-bungee-24k-knobs ./scripts/flash-aurora-dfu.sh`.
 
+The same opt-in mapping works at 48 kHz when the low-rate diagnostic is off.
+For a mono, 256-frame, direct-record-monitor listening experiment:
+`CPU_LOAD_DIAGNOSTIC=1 BUNGEE_LEFT_ONLY_DIAGNOSTIC=1 BUNGEE_LOW_RATE_DIAGNOSTIC=0 BUNGEE_KNOB_MAPPING=1 BUNGEE_DIRECT_MONITOR_DURING_RECORDING=1 AUDIO_BLOCK_SIZE=256 BUILD_DIR=build-bungee-48k-controls ./scripts/flash-aurora-dfu.sh`.
+Speed and pitch change playback, not the recording rate. Blur's physical
+position for 1x is approximate, so this is not an exact comparison with the
+unity-pinned build; CV offsets and the LR channel-control latch also affect
+the mapping.
+
+`make test-48k-passes` records a synthetic three-second melody and checks
+three full-rate, unity-speed/pitch passes against the captured audio, including
+the first 40 ms after each wrap, with scalar PFFFT and Eigen. It does not model
+Daisy callback deadlines or prove that real recordings sound clean.
+
+`BUNGEE_ALIGNED_GRAIN_COPY=1` enables an experimental 48 kHz grain input
+copy that uses integer wrapping when the selected window start and length
+are exactly sample-aligned. Fractional windows retain interpolation, while
+skipping division for positions already inside the relevant bounds.
+Run `make test-aligned-grain` for index/wrap comparisons.
+`make test-stereo-grain-compare` compares baseline and optimized full-rate
+stereo renders, including pitch changes, reverse and fractional windows.
+`BUNGEE_INTERNAL_SCRATCH=1` independently places the input scratch arrays
+in internal RAM_D2; it does not move the loop buffers, FFT workspace or Bungee
+heap there. Neither option guarantees a CPU improvement on hardware.
+
 To diagnose distortion that begins during recording, add
 `BUNGEE_DIRECT_MONITOR_DURING_RECORDING=1`. This uses the direct loop reader
 for monitoring while recording and resumes Bungee playback when recording
@@ -330,6 +354,33 @@ prevent a warning from being displayed. The measurements can themselves add
 overhead, and the 100 ms watchdog observations cannot determine the cause of
 a stall. Exercise and read the indicators after turning the loop level down.
 The portable progress watchdog checks run with `make test-progress-watchdog`.
+
+For a bounded audio-callback timing experiment, set
+`CPU_LOAD_DIAGNOSTIC=1 CALLBACK_DEADLINE_DIAGNOSTIC=1` without stall or
+async diagnostics. Without stage timing enabled, it uses the indicators
+described below. After recording, raising Loop measures the next 375
+playback callbacks for a 256-frame build (two seconds of audio), then mutes
+the loop until reset so the foreground can display the latched results.
+LED 1 green means the measurement completed; LED 2 red means at least one
+user callback took at least its 5.33 ms nominal budget; LED 3 amber means
+consecutive measured callback starts were at least 8 ms apart; and LED 4
+amber means mean user-callback duration was at least 80% of the budget.
+Callback timing excludes libDaisy's surrounding audio conversions and does
+not directly measure DMA deadlines. A delayed or missing LED 1 is inconclusive,
+and LED updates still depend on the foreground running. Reset to repeat; the
+measurement itself adds overhead. Run `make test-deadline-probe` for the
+timer threshold checks and `make test-stereo-isolation` for host comparisons
+of the stereo looper with independent mono voices.
+
+For a rough breakdown over the same measurement window, add
+`BUNGEE_STAGE_TIMING_DIAGNOSTIC=1`. LED 1 is green on completion. LEDs 2,
+3 and 4 show total stereo Bungee analysis, Bungee synthesis, and the
+remaining user-callback work (including grain-input preparation) respectively. Each indicates
+its share of the total callback budget: off below 25%, green 25–49%, yellow
+50–74%, red 75–99%, or magenta at least 100%. These are aggregate durations
+including interrupt preemption and measurement overhead; a single bin can
+exceed 100%, and the bins do not individually show maximum callback latency.
+DMA and libDaisy conversions are outside the measured user callback.
 
 For an experimental scheduled background-worker test, add
 `BUNGEE_ASYNC_DIAGNOSTIC=1`. Bungee generation runs in a low-priority PendSV
