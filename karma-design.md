@@ -414,6 +414,10 @@ limitations and supported WAV/media behavior recorded here.
 
 ## v0.2 Goal: Bungee Playback and Overdub Controls
 
+> **Superseded:** Bungee has been replaced by the native CMSIS-FFT vocoder
+> (see `README.md` and `reference-docs/bungee-experiment.md`). The text below is
+> kept as design history.
+
 The current prototype uses Bungee for all loop playback, including unity speed
 and neutral pitch. For the current audio-quality isolation build, speed and
 pitch are pinned to 1x; the Blur and Reflect mappings remain available behind

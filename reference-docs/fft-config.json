@@ -1,0 +1,19 @@
+{
+	"settings": {
+		"fft-size": 1024,
+		"hop-size": 256,
+		"peak-phase-locking": 1,
+		"window-shape": 0,
+		"interpolation": 1,
+		"quiet-bin-floor-db": -120,
+		"transient-reset-percent": 0,
+		"transient-trigger-max-percent": 30,
+		"transient-trigger-curve": 2,
+		"transient-floor-percent": 0.01,
+		"transient-floor-memory-ms": 530,
+		"window-hold-percent": 0.05,
+		"loop-fade-ms": 25,
+		"start-length-smooth-ms": 5,
+		"jump-fade-ms": 5
+	}
+}

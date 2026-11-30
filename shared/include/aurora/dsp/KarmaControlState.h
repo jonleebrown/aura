@@ -29,6 +29,12 @@ class KarmaControlState
         Quantized
     };
 
+    enum class PitchMode
+    {
+        Continuous,
+        Semitone
+    };
+
     enum Control : std::size_t
     {
         Warp,
@@ -46,6 +52,8 @@ class KarmaControlState
         float pan = 0.0f;
         float crushMix = 1.0f;
         float glitchDuration = 0.5f;
+        float recordLevel = 0.8f;
+        float soundOnSound = 0.0f;
     };
 
     static float MapTimeRatio(float control)
@@ -65,9 +73,25 @@ class KarmaControlState
 
     static float MapPitchRatio(float control)
     {
-        // Noon is unison; the endpoints span one octave down/up.
+        // Noon is unison; the endpoints span one octave down/up (two octaves
+        // in native vocoder builds).
         control = Clamp(control);
-        return std::pow(2.0f, (control - 0.5f) * 2.0f);
+        // The vocoder loses fidelity over time at ratios just off unison, so
+        // noon holds exactly 1.0 across a small dead zone.
+        constexpr float detent = 0.02f;
+        const float offset = control - 0.5f;
+        const float magnitude = std::fabs(offset);
+        if (magnitude <= detent)
+            return 1.0f;
+        constexpr float maximumOctaves = 2.0f;
+        const float octaves = maximumOctaves * (magnitude - detent) / (0.5f - detent);
+        return std::pow(2.0f, offset < 0.0f ? -octaves : octaves);
+    }
+
+    static float MapSemitonePitchRatio(float control)
+    {
+        const float semitones = std::round((Clamp(control) - 0.5f) * 24.0f);
+        return std::pow(2.0f, semitones / 12.0f);
     }
 
     static float MapMix(float control)
@@ -85,6 +109,22 @@ class KarmaControlState
     {
         control = Clamp(control);
         return (control - 0.5f) * 4.0f;
+    }
+
+    static float MapBlurSpeedWithUnityDetent(float control)
+    {
+        // Exact +1x holds from 80.5% to 85.5% of travel (about 3 o'clock);
+        // noon stays 0x and the maximum stays +2x.
+        constexpr float detentStart = 0.805f;
+        constexpr float detentEnd = 0.855f;
+        control = Clamp(control);
+        if (control <= 0.5f)
+            return MapBlurSpeed(control);
+        if (control < detentStart)
+            return (control - 0.5f) / (detentStart - 0.5f);
+        if (control <= detentEnd)
+            return 1.0f;
+        return 1.0f + (control - detentEnd) / (1.0f - detentEnd);
     }
 
     static float MapQuantizedBlurSpeed(float control)
@@ -114,12 +154,24 @@ class KarmaControlState
 
     void Update(const float (&inputs)[ControlCount],
                 bool shiftHeld,
-                float blurKnobValue = -1.0f)
+                float blurKnobValue = -1.0f,
+                float pitchKnobValue = -1.0f,
+                bool pitchToggleEnabled = false,
+                bool recordingLevelsEnabled = false,
+                float mixKnobValue = -1.0f,
+                float atmosphereKnobValue = -1.0f)
     {
         shiftActionTriggeredThisUpdate_ = false;
         const float physicalBlur = blurKnobValue < 0.0f
                                 ? Clamp(inputs[Blur])
                                 : Clamp(blurKnobValue);
+        const float physicalPitch = pitchKnobValue < 0.0f
+                                 ? Clamp(inputs[Reflect])
+                                 : Clamp(pitchKnobValue);
+        const float physicalMix = mixKnobValue < 0.0f
+                                ? Clamp(inputs[Mix]) : Clamp(mixKnobValue);
+        const float physicalAtmosphere = atmosphereKnobValue < 0.0f
+                                       ? Clamp(inputs[Atmosphere]) : Clamp(atmosphereKnobValue);
         if (!initialized_)
         {
             Initialize(inputs);
@@ -132,9 +184,32 @@ class KarmaControlState
             shiftBase_[1] = channels_[1];
             shiftWindowModeToggled_ = false;
             shiftBlurSpeedModeToggled_ = false;
+            shiftPitchModeToggled_ = false;
             shiftBlurKnobAnchor_ = physicalBlur;
+            shiftPitchKnobAnchor_ = physicalPitch;
+            shiftLevelKnobAnchor_[0] = physicalMix;
+            shiftLevelKnobAnchor_[1] = physicalAtmosphere;
+            shiftedRecordLevel_ = false;
+            shiftedSoundOnSound_ = false;
             for (std::size_t control = 0; control < ControlCount; ++control)
                 shiftLatch_[control] = Clamp(inputs[control]);
+        }
+        if (!shiftHeld && shiftWasHeld_ && recordingLevelsEnabled)
+        {
+            if (shiftedRecordLevel_)
+            {
+                if (!levelPickup_[0])
+                    levelPickupTarget_[0] = shiftLatch_[Mix];
+                levelPickup_[0] = true;
+                levelPickupPrevious_[0] = Clamp(inputs[Mix]);
+            }
+            if (shiftedSoundOnSound_)
+            {
+                if (!levelPickup_[1])
+                    levelPickupTarget_[1] = shiftLatch_[Atmosphere];
+                levelPickup_[1] = true;
+                levelPickupPrevious_[1] = Clamp(inputs[Atmosphere]);
+            }
         }
         shiftWasHeld_ = shiftHeld;
 
@@ -159,6 +234,29 @@ class KarmaControlState
             shiftActionTriggeredThisUpdate_ = true;
         }
 
+        if (pitchToggleEnabled && shiftHeld && !shiftPitchModeToggled_
+            && std::fabs(physicalPitch - shiftPitchKnobAnchor_) > 0.02f)
+        {
+            pitchMode_ = pitchMode_ == PitchMode::Continuous
+                       ? PitchMode::Semitone
+                       : PitchMode::Continuous;
+            shiftPitchModeToggled_ = true;
+            shiftActionTriggeredThisUpdate_ = true;
+        }
+
+        if (recordingLevelsEnabled && shiftHeld)
+        {
+            UpdateShiftedLevel(inputs, Mix, physicalMix, shiftLevelKnobAnchor_[0],
+                               shiftedRecordLevel_, true);
+            UpdateShiftedLevel(inputs, Atmosphere, physicalAtmosphere, shiftLevelKnobAnchor_[1],
+                               shiftedSoundOnSound_, false);
+        }
+        if (recordingLevelsEnabled && !shiftHeld)
+        {
+            UpdateLevelPickup(inputs, Mix, 0);
+            UpdateLevelPickup(inputs, Atmosphere, 1);
+        }
+
         if (mode_ == Mode::Both)
         {
             for (std::size_t control = 0; control < ControlCount; ++control)
@@ -166,6 +264,10 @@ class KarmaControlState
                 if (shiftHeld && IsShiftActionControl(control))
                     continue;
                 else if (shiftHeld && IsShiftOnlyControl(control))
+                    continue;
+                else if (recordingLevelsEnabled && !shiftHeld
+                         && ((control == Mix && levelPickup_[0])
+                             || (control == Atmosphere && levelPickup_[1])))
                     continue;
                 else
                 {
@@ -184,6 +286,10 @@ class KarmaControlState
                 if (shiftHeld && IsShiftActionControl(control))
                     continue;
                 else if (shiftHeld && IsShiftOnlyControl(control))
+                    continue;
+                else if (recordingLevelsEnabled && !shiftHeld
+                         && ((control == Mix && levelPickup_[0])
+                             || (control == Atmosphere && levelPickup_[1])))
                     continue;
                 else
                     channels_[channel].controls[control] = Clamp(inputs[control]);
@@ -209,6 +315,12 @@ class KarmaControlState
     Mode GetMode() const { return mode_; }
     WindowUpdateMode GetWindowUpdateMode() const { return windowUpdateMode_; }
     BlurSpeedMode GetBlurSpeedMode() const { return blurSpeedMode_; }
+    PitchMode GetPitchMode() const { return pitchMode_; }
+    bool IsLevelPickupPending(Control control) const
+    {
+        return control == Mix ? levelPickup_[0]
+             : control == Atmosphere && levelPickup_[1];
+    }
     bool ShiftActionTriggeredThisUpdate() const
     {
         return shiftActionTriggeredThisUpdate_;
@@ -222,6 +334,42 @@ class KarmaControlState
     const Channel& GetChannel(std::size_t index) const { return channels_[index]; }
 
   private:
+    void UpdateShiftedLevel(const float (&inputs)[ControlCount],
+                            Control control, float physicalKnob, float knobAnchor,
+                            bool& moved, bool recordLevel)
+    {
+        if (!moved && std::fabs(physicalKnob - knobAnchor) > 0.02f)
+            moved = true;
+        if (!moved)
+            return;
+        shiftActionTriggeredThisUpdate_ = true;
+        const float value = MapMix(inputs[control]);
+        for (std::size_t channel = 0; channel < 2; ++channel)
+        {
+            if (!IsChannelActive(channel))
+                continue;
+            if (recordLevel)
+                channels_[channel].recordLevel = value;
+            else
+                channels_[channel].soundOnSound = value;
+        }
+    }
+
+    void UpdateLevelPickup(const float (&inputs)[ControlCount],
+                           Control control, std::size_t index)
+    {
+        if (!levelPickup_[index])
+            return;
+        const float current = Clamp(inputs[control]);
+        const float target = levelPickupTarget_[index];
+        const float previous = levelPickupPrevious_[index];
+        if (std::fabs(current - target) <= 0.01f
+            || (previous < target && current >= target)
+            || (previous > target && current <= target))
+            levelPickup_[index] = false;
+        levelPickupPrevious_[index] = current;
+    }
+
     static float Clamp(float value)
     {
         return value < 0.0f ? 0.0f : value > 1.0f ? 1.0f : value;
@@ -257,6 +405,15 @@ class KarmaControlState
     bool shiftBlurSpeedModeToggled_ = false;
     BlurSpeedMode blurSpeedMode_ = BlurSpeedMode::Continuous;
     float shiftBlurKnobAnchor_ = 0.0f;
+    bool shiftPitchModeToggled_ = false;
+    PitchMode pitchMode_ = PitchMode::Continuous;
+    float shiftPitchKnobAnchor_ = 0.0f;
+    bool shiftedRecordLevel_ = false;
+    bool shiftedSoundOnSound_ = false;
+    float shiftLevelKnobAnchor_[2]{};
+    bool levelPickup_[2]{};
+    float levelPickupPrevious_[2]{};
+    float levelPickupTarget_[2]{};
 };
 }
 }

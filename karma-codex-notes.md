@@ -1,3 +1,6 @@
+> Historical snapshot from the Bungee era. Bungee has since been removed; see
+> `reference-docs/bungee-experiment.md`.
+
 # Karma Codex Notes
 
 Updated: 2026-11-24

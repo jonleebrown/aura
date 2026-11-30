@@ -18,7 +18,7 @@ MARGIN = RATE // 10
 def main():
     if len(sys.argv) != 2:
         raise SystemExit("usage: compare_48k_passes.py render-executable")
-    with tempfile.TemporaryDirectory(prefix="bungee-48k-passes-") as directory:
+    with tempfile.TemporaryDirectory(prefix="native-48k-passes-") as directory:
         path = Path(directory) / "render.bin"
         subprocess.run([sys.argv[1], str(path)], check=True)
         samples = array.array("f")

@@ -1,3 +1,6 @@
+// NOT BUILT: written for the removed Bungee-bypass direct reader (exact
+// sample-level expectations). Port to the native vocoder path before wiring
+// it back into the Makefile.
 #include "aurora/dsp/KarmaControlState.h"
 #include "aurora/dsp/KarmaEffects.h"
 #include "aurora/dsp/PcmWav.h"

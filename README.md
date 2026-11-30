@@ -29,17 +29,6 @@ The regular build/flash script builds and flashes the current Karma firmware:
 ./scripts/flash-aurora-dfu.sh
 ```
 
-To build a baseline image that bypasses Bungee but uses the native loop
-reader, interpolation, transport, and normal input/loop mixing, run:
-
-```sh
-./scripts/build-aurora-buffer-baseline.sh
-```
-
-The image is `firmware/build-buffer-baseline/Karma.bin`, separate from the
-normal build output. Blur controls native playback speed; Reflect's Bungee
-pitch processing is bypassed. It is build-only and does not flash the module.
-
 The default firmware initializes SDRAM and clears two 40-second buffers. It
 starts in **LR** mode with no loop region. Playback is silent until a loop is
 explicitly recorded. The first **Reverse** recording (button or gate) on an
@@ -47,11 +36,11 @@ empty buffer records from index zero and sets the loop length to the hold
 duration. Releasing Reverse starts playback of that loop. Once a loop exists,
 Reverse overdubs from the playhead, writing one input sample per frame in
 forward buffer order, regardless of Blur. Playback speed and pitch affect only
-the loop read path, which always goes through Bungee in normal firmware; they never alter
+the loop read path, which goes through the native vocoder; they never alter
 the live-input route or recording write rate. The write cursor wraps within
 the active playback window. Hold **Shift+Reverse** to replace an existing loop
-with a new recording from index zero; its duration is the hold time. You can
-press Shift before or after Reverse. Hold **Freeze**
+with a new recording from index zero; its duration is the hold time. Hold Shift
+before pressing Reverse. Hold **Freeze**
 (or its gate) to erase progressively under the playback head. Overdub latches
 each channel's current write window; Freeze latches its erase window and speed.
 Later changes to Start, Length, or Speed affect playback of the resulting loop
@@ -67,29 +56,24 @@ stereo playback and output remain available in every mode.
 The six knob/CV pairs are combined in software as `clamp(knob + CV, 0, 1)`;
 Aurora's knob and CV accessors are independent. Warp controls loop start, Time
 controls loop length from 0 to 100% of the current working-loop duration, Blur
-controls Bungee playback speed/direction, and Reflect controls Bungee pitch
+controls playback speed/direction, and Reflect controls pitch
 independently. Blur maps linearly from -2x at minimum through 0x at noon to
-+2x at maximum; approximately 9 and 3 o'clock are -1x and +1x. Reflect maps
-from 0.5x at minimum through 1x at noon to 2x at maximum. Mix
-controls input level and Atmosphere controls loop-return level. For the current
-audio-quality isolation build, Bungee speed and pitch are pinned to 1x;
-the Blur/Reflect mappings remain in firmware behind
-`bungeeKnobMappingEnabled` for later re-enabling. The Bungee adapter currently
-uses a -1 synthesis-hop adjustment. Recording captures the input after the Mix
-level is applied; loop playback is a separate return and is never written back
-into the recording.
++2x at maximum; on a knob sweeping about 7:30 to 4:30, roughly 10 o'clock is -1x and 3 o'clock is +1x. Reflect maps
+from 0.25x at minimum through 1x at noon to 4x at maximum (two octaves each way). Mix
+controls input level and Atmosphere controls loop-return level. Recording has
+independent record and overdub-retention levels, described below.
 The output sums the independently controlled live-input and loop-return paths,
 then applies a fixed 0.5 output gain (6 dB headroom). Time uses a squared curve
 over the current working-loop duration.
 At zero loop level, loop rendering is skipped entirely, leaving the live input
-path independent of Bungee processing.
+path independent of the vocoder.
 
 ### Clean default setup
 
 For a clean, full-loop reference, leave CV inputs unpatched and set Start fully
 counter-clockwise, Length fully clockwise, Mix fully clockwise, and Atmosphere
-fully counter-clockwise. Speed and pitch are pinned to `1x` regardless of Blur
-and Reflect positions. This bypasses time/pitch changes and Drop Out. This
+fully counter-clockwise. Set Blur to its 3 o'clock detent (exactly +1x) and
+Reflect to noon (exactly 1x). This bypasses time/pitch changes. This
 setup should record and play back a loop close to the input; the normal control
 values are smoothed over about 20 ms to prevent ADC steps from modulating the
 read window, speed, or pitch.
@@ -112,31 +96,61 @@ first half.
 
 Hold Shift and move either Warp or Time to toggle the window transition mode
 between Smooth and Jump. This gesture does not change the stored knob value,
-and toggles once per Shift hold. Smooth moves the read window gradually,
-producing tape-style pitch movement. Jump fades the wet signal out over 5 ms,
-moves directly to the new window, then fades back in over 5 ms to avoid clicks.
+and toggles once per Shift hold. Smooth moves the read window gradually.
+The vocoder does not produce tape-style pitch movement while Start moves.
+Jump moves the window without deliberately muting or resetting playback;
+overlap-add smooths the change, but discontinuous material may still produce
+artifacts.
 Hold Shift and turn Blur to toggle between Continuous and Quantized speed modes.
 The mode stays selected after Shift is released, and the Blur knob continues to
 control speed normally. Continuous mode ranges from `-2×` at minimum through
-`0×` at noon to `+2×` at maximum; `-1×` and `+1×` are approximately at 9 and
-3 o'clock. Quantized mode steps through `-2, -1.5, -1.25, -1, -0.5, -0.25,
+`0×` at noon to `+2×` at maximum; `-1×` and `+1×` are approximately at 10 and
+3 o'clock Quantized mode steps through `-2, -1.5, -1.25, -1, -0.5, -0.25,
 0.01, 0.25, 0.5, 1, 1.25, 1.5, 2×` across the knob travel.
+Continuous mode has an exact +1× detent across
+80.5–85.5% of the mapped Blur value (about 3 o'clock), with smooth transitions on either side.
+Physical knob positions remain approximate: CV and LR-mode offsets affect the
+mapped value.
+Run `make test-speed-controls` to check the detent and quantized-mode gesture.
+Hold Shift and move Reflect (Pitch) to toggle
+between continuous pitch and semitone steps. The setting remains selected
+until toggled again or reset; it starts in continuous mode. Quantized pitch
+provides 25 steps from −12 to +12 semitones, with unison at the center.
+Smooth Start/Length changes smaller than 0.05% of the
+region (at least 2 samples) are ignored so knob and CV noise does not move the
+window under the vocoder; larger changes are followed as before.
+Playback at exactly 1× speed and unison pitch reads
+the loop directly instead of through the vocoder, with the same loop period.
+Leaving unity re-arms the vocoder from the current position with a short
+fade-in. Define `KARMA_NATIVE_NO_UNITY_BYPASS` to disable this.
+Continuous pitch has a ±2% dead zone at noon that holds exactly 1.0, because
+the vocoder's fidelity degrades over repeated passes at ratios just off unison.
+The gesture uses physical knob movement rather than CV; on release the
+current knob/CV value resumes controlling pitch. LR-mode offsets still apply.
 
-Drop Out (the Atmosphere
-control) schedules volume cuts, sample-rate reduction, white or pink noise,
-and short repeat/stutter events. Four slow
-LFOs modulate the event probabilities from the shared Drop Out baseline; set
-Drop Out fully counter-clockwise for bypass. Hold Shift and move Drop Out to
-adjust event duration as a proportion of the active loop window. At minimum
-Shift+Drop Out, Noise, Level Drop, and Sample Reduction target 10 ms regardless
-of loop-window length. Turning it up grows the target smoothly toward the
-active loop-window length, with randomized variation increasing along the
-range. Stutter uses the same loop-relative scale, split into four repeats;
-each slice has a 10 ms minimum and 2-second cap. Playback speed does not change
-event duration. The playhead pauses for the repeats, then playback resumes.
-Drop Out events are cancelled during
-record and erase. Effects are not applied to input monitoring or written into
-the loop buffer.
+Hold Shift and move Mix to set the record input
+level; unshifted Mix still sets live monitoring, except while Record is held,
+when you hear the input at the record level being written. Hold Shift and move Atmosphere
+(Loop) to set sound-on-sound retention; unshifted Atmosphere still sets loop
+monitoring. These are continuous settings, not toggles. They start at 80%
+record level and zero retention. A physical knob movement activates each
+shifted adjustment; CV contributes to its value. L and R modes adjust only the
+selected channel, while LR sets both channels to the same value.
+
+Once an adjusted knob is released from Shift, its monitoring level stays put
+until the knob/CV value returns to or crosses its position at Shift entry.
+The knob then resumes normal monitoring control. The physical minimum still
+mutes monitoring once normal control has resumed.
+
+Ordinary overdub writes `(input × record level) + (existing sample ×
+retention)` into the loop. Zero retention replaces the existing sample; full
+retention adds the input to all of it. This sum is not clipped, so repeated
+overdubs can exceed available headroom. The first recording into an empty
+loop and a Shift-first replacement ignore old samples but still use the
+record level. Press Shift after Reverse to adjust these levels during an
+overdub without starting a replacement. Releasing Shift during a replacement
+ends its length capture; pressing Shift again during the same Reverse hold
+does not restart it.
 
 LED 1 glows green in L mode, LED 4 glows blue in R mode, and both glow in LR
 mode. LED 2 flashes green when the L loop restarts; LED 3 flashes blue when
@@ -157,12 +171,8 @@ operation had run, which depended on USB being reported ready. Thus an empty
 drive or Freeze LED alone could not show whether logging was attempted or why
 it failed. The current build avoids that USB activity entirely.
 
-All loop playback uses Bungee's granular stretcher, including unity speed and
-pitch. For current audio-quality isolation, speed and pitch are pinned to 1x
-and the synthesis-hop adjustment is -1. The host fidelity test compares the
-adapter output with the requested source samples at unity; it requires
-normalized RMS error no greater than 0.01. The earlier recording crackles were
-traced to write-position precision and are confirmed fixed on hardware.
+The earlier recording crackles were traced to write-position precision and are
+confirmed fixed on hardware.
 
 Press and release **Shift** to cycle modes, regardless of how long it is held.
 If a Shift secondary control, Shift+Reverse recording, or Shift+Freeze full
@@ -187,178 +197,113 @@ Build without flashing with `./scripts/build-aurora.sh`. To build and flash the
 looper, run `./scripts/flash-aurora-dfu.sh`. The flash script builds first,
 then waits for the module's Daisy bootloader.
 
-For startup diagnosis, run
-`BUILD_DIR=build-bungee-hopminus1-diagnostic ./scripts/flash-aurora-dfu.sh`.
-This diagnostic restores Bungee's `-1` synthesis-hop adjustment from the
-earlier `somewhat working bungee` revision while keeping the current allocator,
-scratch buffers, and loop integration.
-LED 1 identifies the current step: blue is left Bungee initialization, cyan
-is left ready, yellow is right Bungee initialization, magenta is both voices
+LED 1 identifies the current startup step: blue is left voice initialization,
+cyan is left ready, yellow is right voice initialization, magenta is both voices
 ready, orange is buffer clearing, and white is buffers cleared. It turns
 magenta again before audio startup and green once `StartAudio` returns; red
 indicates a fatal startup error. USB status is not shown while USB host
 logging and persistence are disabled.
 
-For the unity Bungee CPU-load diagnostic, run
-`CPU_LOAD_DIAGNOSTIC=1 BUILD_DIR=build-unity-bungee-cpu ./scripts/flash-aurora-dfu.sh`.
-Speed and pitch remain pinned to 1x. LED 2 turns red if any measured audio
-callback reaches or exceeds its processing-time budget; LED 3 turns amber
-when average callback load reaches 80%. These two LEDs are repurposed while
-this diagnostic is enabled. The default audio block size is 96 frames. To
-compare with a larger 256-frame callback and its approximately 5.33 ms
-processing budget at 48 kHz, set `AUDIO_BLOCK_SIZE=256`. The CPU meter uses
-the configured block size when calculating its load.
+Build flags (all optional; use a fresh `BUILD_DIR` whenever one changes):
 
-For a true left-voice-only comparison, run
-`CPU_LOAD_DIAGNOSTIC=1 BUNGEE_LEFT_ONLY_DIAGNOSTIC=1 BUILD_DIR=build-bungee-left-only ./scripts/flash-aurora-dfu.sh`.
-The right output and right-channel looper processing are disabled, unlike L
-mode in the normal firmware, which only selects the channel for record/erase.
+| Flag | Default | Effect |
+|------|---------|--------|
+| `NATIVE_MAX_FFT` | 1024 | 1024 keeps the looper in DTCM; 2048 allows `fft-size` 2048 and places it in AXI SRAM |
+| `NATIVE_TRANSIENT_RESET` | 0 | Compile in the spectral-onset phase reset (`transient-reset-percent` then controls it) |
+| `NATIVE_TRANSIENT_ADAPTIVE` | 0 | Adaptive detection floor; requires `NATIVE_TRANSIENT_RESET=1` |
+| `NATIVE_PIN_UNITY` | 0 | Pin speed and pitch to 1x for audio-quality isolation |
+| `CPU_LOAD_DIAGNOSTIC` | 0 | LED 2 red for 1.5 s after any callback reaches its time budget; LED 3 amber while average load is at least 80% |
+| `CALLBACK_DEADLINE_DIAGNOSTIC` | 0 | Bounded timing measurement; requires `CPU_LOAD_DIAGNOSTIC=1` |
+| `AUDIO_BLOCK_SIZE` | 256 | 96 or 256 frames; 256 gives about 5.33 ms per callback at 48 kHz |
 
-For diagnosing loop-buffer memory independently of Bungee, the bypass can use
-a half-second maximum loop (`SHORT_LOOP_DIAGNOSTIC=1`). Compare it first in
-SDRAM, then in RAM_D2 with `INTERNAL_LOOP_DIAGNOSTIC=1`:
-
-```sh
-CPU_LOAD_DIAGNOSTIC=1 BUNGEE_LEFT_ONLY_DIAGNOSTIC=1 BUNGEE_BYPASS=1 \
-  SHORT_LOOP_DIAGNOSTIC=1 AUDIO_BLOCK_SIZE=256 BUILD_DIR=build-loop-short-sdram \
-  ./scripts/flash-aurora-dfu.sh
-CPU_LOAD_DIAGNOSTIC=1 BUNGEE_LEFT_ONLY_DIAGNOSTIC=1 BUNGEE_BYPASS=1 \
-  SHORT_LOOP_DIAGNOSTIC=1 INTERNAL_LOOP_DIAGNOSTIC=1 AUDIO_BLOCK_SIZE=256 \
-  BUILD_DIR=build-loop-short-internal ./scripts/flash-aurora-dfu.sh
-```
-
-Clear and record the same short sound after each flash. This is a diagnostic,
-not the normal firmware: clips are limited to half a second, loop contents do
-not persist across flashes, and the internal build uses about 192 KB of RAM_D2.
-The internal-memory linker fragment emits region declaration warnings.
-For an address-sensitive SDRAM comparison, add
-`HIGH_SDRAM_LOOP_DIAGNOSTIC=1` to the short SDRAM build; this reserves unused
-space before the short buffers so the left buffer starts at the same address
-as in the 40-second bypass build. This diagnostic requires Bungee bypass.
-
-The Bungee submodule has opt-in scalar math experiments. To build all three
-with a fresh build directory:
-
-```sh
-BUNGEE_UNIT_PHASE=1 BUNGEE_FAST_ATAN2=1 BUNGEE_COMPACT_PARTIALS=1 \
-  BUILD_DIR=build-bungee-phase-experiment ./scripts/build-aurora.sh
-```
-
-Each flag defaults to `0` and may be enabled independently. The following
-additional diagnostic flags are also available:
-
-* `BUNGEE_CMSIS_FFT=1` selects CMSIS real FFTs for supported lengths.
-  The synthetic impulse-train host comparison exceeds the fidelity threshold,
-  so this is not yet a validated replacement.
-* `BUNGEE_CMSIS_VECTORS=1` uses CMSIS for analysis window multiplication and
-  synthesis overlap-add.
-* `BUNGEE_INTERNAL_SCRATCH=1` puts the two adapter input buffers in internal
-  RAM_D2 instead of SDRAM, using about 128 KiB there. It does not move Bungee's
-  heap, FFT scratch or hot code into DTCM/ITCM.
-
-Use a distinct
-`BUILD_DIR` whenever changing flags, since the Makefile does not track flag
-changes in existing object files. `BUNGEE_FAST_ATAN2` is an approximation;
-it passed the current synthetic comparison but needs listening tests.
-None of these options has been timed or listening-tested on hardware. The
-RAM_D2 linker fragment currently produces region declaration/redeclaration
-warnings, even though the experimental build links. See
-`lib/bungee/README.md` for the host comparison and optional WAV exports.
-
-To compare Bungee's forward-only streaming API at unity speed and pitch, run
-`CPU_LOAD_DIAGNOSTIC=1 BUNGEE_LEFT_ONLY_DIAGNOSTIC=1 BUNGEE_STREAMING_DIAGNOSTIC=1 BUILD_DIR=build-bungee-streaming-cpu ./scripts/flash-aurora-dfu.sh`.
-The diagnostic feeds Bungee in 48-frame blocks and pauses stream processing
-while recording, so playback starts from the completed loop. The host adapter
-check is `make test-streaming`. Bungee documents similar CPU performance for
-its granular and streaming APIs; this test determines whether this integration
-behaves differently on the Aurora.
-
-For a granular 24 kHz Bungee test while Aurora audio remains at 48 kHz, run
-`CPU_LOAD_DIAGNOSTIC=1 BUNGEE_LEFT_ONLY_DIAGNOSTIC=1 BUNGEE_LOW_RATE_DIAGNOSTIC=1 BUILD_DIR=build-bungee-24k-cpu ./scripts/flash-aurora-dfu.sh`.
-The diagnostic applies a low-pass filter before decimating loop input and
-linearly interpolates Bungee output back to 48 kHz. This reduces loop
-bandwidth above approximately 10.8 kHz and is not the normal firmware mode.
-Run `make test-low-rate` to check the host adapter.
-For a record/release regression using a three-second synthetic melody, run
-`make test-record-playback`. It compares the low-rate loop with the captured
-source after the initial fade and after wrapping, repeats after clearing, and
-also reports the direct bypass's error. It uses scalar PFFFT and scalar Eigen;
-it cannot reproduce device timing or establish the quality of real recordings.
-As currently written, the second take fails the fixed-alignment check: on the
-Mac its best wider alignment is approximately 771 samples later. The bypass
-also exhibits substantial drift against the capture, so it is reported but
-not treated as the timing reference. The test deliberately returns nonzero.
-
-To try the 24 kHz path with Blur and Reflect controlling Bungee speed and
-pitch, add `BUNGEE_KNOB_MAPPING=1` to the build. Blur maps continuously from
--2x to +2x, with its midpoint at 0x; about three-quarters rotation is 1x.
-Reflect maps from one octave down to one octave up, with its midpoint at 1x.
 For example:
-`CPU_LOAD_DIAGNOSTIC=1 BUNGEE_LEFT_ONLY_DIAGNOSTIC=1 BUNGEE_LOW_RATE_DIAGNOSTIC=1 BUNGEE_KNOB_MAPPING=1 BUILD_DIR=build-bungee-24k-knobs ./scripts/flash-aurora-dfu.sh`.
+`NATIVE_TRANSIENT_RESET=1 NATIVE_TRANSIENT_ADAPTIVE=1 NATIVE_MAX_FFT=2048 CPU_LOAD_DIAGNOSTIC=1 BUILD_DIR=build-native ./scripts/flash-aurora-dfu.sh`.
 
-The same opt-in mapping works at 48 kHz when the low-rate diagnostic is off.
-For a mono, 256-frame, direct-record-monitor listening experiment:
-`CPU_LOAD_DIAGNOSTIC=1 BUNGEE_LEFT_ONLY_DIAGNOSTIC=1 BUNGEE_LOW_RATE_DIAGNOSTIC=0 BUNGEE_KNOB_MAPPING=1 BUNGEE_DIRECT_MONITOR_DURING_RECORDING=1 AUDIO_BLOCK_SIZE=256 BUILD_DIR=build-bungee-48k-controls ./scripts/flash-aurora-dfu.sh`.
-Speed and pitch change playback, not the recording rate. Blur's physical
-position for 1x is approximate, so this is not an exact comparison with the
-unity-pinned build; CV offsets and the LR channel-control latch also affect
-the mapping.
+### Native vocoder
 
-`make test-48k-passes` records a synthetic three-second melody and checks
-three full-rate, unity-speed/pitch passes against the captured audio, including
-the first 40 ms after each wrap, with scalar PFFFT and Eigen. It does not model
-Daisy callback deadlines or prove that real recordings sound clean.
+Playback uses a 48 kHz native stereo voice with the looper's recording, replacement overdub, erase, levels, windows and
+control mapping. It uses a 1024-point CMSIS real FFT, 256-sample hop,
+per-channel peak-locked phase propagation and time-domain pitch resampling.
+Native erase clears every sample traversed by its head, including at speeds
+above 1x; holding erase for one full traversal clears the selected window.
+`NATIVE_TRANSIENT_RESET=1` optionally enables an experimental spectral-onset
+phase reset in the native voice. It is off by default. Each channel detects spectral increases independently;
+this may sharpen attacks but can also introduce artifacts or stereo differences.
+It adds CPU work, which must be evaluated on the device. It does not change
+the current pitch resampler or add an anti-alias filter.
+`NATIVE_TRANSIENT_ADAPTIVE=1` is a separate opt-in refinement requiring
+`NATIVE_TRANSIENT_RESET=1`: it replaces the fixed detection floor with a
+decaying per-channel reference, so quieter attacks can trigger phase resets.
+Quiet noise can also trigger it; this and stereo consistency need listening
+tests. Use a fresh build directory when changing these flags.
 
-`BUNGEE_ALIGNED_GRAIN_COPY=1` enables an experimental 48 kHz grain input
-copy that uses integer wrapping when the selected window start and length
-are exactly sample-aligned. Fractional windows retain interpolation, while
-skipping division for positions already inside the relevant bounds.
-Run `make test-aligned-grain` for index/wrap comparisons.
-`make test-stereo-grain-compare` compares baseline and optimized full-rate
-stereo renders, including pitch changes, reverse and fractional windows.
-`BUNGEE_INTERNAL_SCRATCH=1` independently places the input scratch arrays
-in internal RAM_D2; it does not move the loop buffers, FFT workspace or Bungee
-heap there. Neither option guarantees a CPU improvement on hardware.
+Firmware reads an optional `fft-config.json` from the USB drive at boot (waiting up
+to 1.5 s for the drive; USB is shut off afterwards). See
+`reference-docs/fft-config.json`, which lists every key at its default value. Missing
+drive, file or key leaves the default; unknown keys and malformed values are
+ignored; numbers outside a range are clamped. Keys may be integers or decimals,
+inside `settings` or at the top level.
 
-To diagnose distortion that begins during recording, add
-`BUNGEE_DIRECT_MONITOR_DURING_RECORDING=1`. This uses the direct loop reader
-for monitoring while recording and resumes Bungee playback when recording
-ends; it does not change the recorded input path. For example:
-`CPU_LOAD_DIAGNOSTIC=1 BUNGEE_LEFT_ONLY_DIAGNOSTIC=1 BUNGEE_LOW_RATE_DIAGNOSTIC=1 BUNGEE_KNOB_MAPPING=1 BUNGEE_DIRECT_MONITOR_DURING_RECORDING=1 BUILD_DIR=build-bungee-24k-record-monitor ./scripts/flash-aurora-dfu.sh`.
-The direct monitoring and async recording read-head regression is
-`make test-direct-monitor`.
+| Key | Default | Range | Effect |
+|-----|---------|-------|--------|
+| `fft-size` | 1024 | 512, 1024, 2048 | Native vocoder FFT length |
+| `hop-size` | 256 | 128, 256, 512 | Native vocoder hop; `fft-size / hop-size` must be at least 4 |
+| `peak-phase-locking` | 1 | 0–1 | 1 locks bins to spectral peaks; 0 propagates every bin independently |
+| `window-shape` | 0 | 0–2 | Analysis/synthesis window: 0 Hann, 1 sqrt-Hann, 2 Hamming (gain is normalised for each) |
+| `interpolation` | 1 | 0–1 | Loop resampling into each grain: 0 linear, 1 cubic (Catmull-Rom) |
+| `quiet-bin-floor-db` | -120 | -120–0 | Bins this many dB below the loudest bin keep their analysis phase instead of being propagated; -120 is off |
+| `transient-reset-percent` | 0 | 0–100 | 0 is off, 100 resets phases on every grain (needs `NATIVE_TRANSIENT_RESET=1`) |
+| `transient-trigger-max-percent` | 30 | 0–100 | Trigger (spectral increase as % of grain energy) at 0% |
+| `transient-trigger-curve` | 2 | 0.1–8 | Trigger = max × (1 − percent/100)^curve |
+| `transient-floor-percent` | 0.01 | 0–100 | Adaptive floor as % of the decaying reference energy (needs `NATIVE_TRANSIENT_ADAPTIVE=1`) |
+| `transient-floor-memory-ms` | 530 | 1–60000 | How long the reference remembers a loud grain |
+| `window-hold-percent` | 0.05 | 0–5 | Smooth Start/Length changes smaller than this % of the region are ignored (min 2 samples) |
+| `loop-fade-ms` | 25 | 0.1–500 | Fade-in at each loop restart |
+| `start-length-smooth-ms` | 5 | 0.1–500 | Smooth-mode Start/Length slew time constant |
+| `jump-fade-ms` | 5 | 0.1–200 | Fade length for Jump-mode Start/Length changes |
 
-To distinguish Bungee reset/preroll cost from grain-generation cost, add
-`BUNGEE_STAGE_TIMING_DIAGNOSTIC=1`. LED 2 turns red if the maximum measured
-reset/preroll takes at least 80% of one callback budget; LED 3 turns amber if
-grain generation reaches the same threshold. This diagnostic requires
-`CPU_LOAD_DIAGNOSTIC=1`.
+With the defaults, the transient trigger is 30% × (1 − percent/100)²: about 29%
+at 1, 7.5% at 50, 1.2% at 80 and 0.03% at 99. 100 is an experimental extreme: it
+keeps each grain's own analysis phases, so expect smearing or graininess. The
+curve is an untuned guess. Unlocked phases (0) is the classic per-bin phase
+vocoder and typically sounds phasier on tonal material.
 
-For the callback/foreground stall investigation, additionally set
-`BUNGEE_STALL_DIAGNOSTIC=1` along with both timing and CPU diagnostics. The
-four numbered LEDs are repurposed and their indications latch until restart:
+`fft-size` and `hop-size` change latency, bass resolution and CPU load. A
+larger FFT gives finer bass but smears attacks, and a smaller hop costs more
+CPU per second. Plan on roughly twice the per-grain cost at 2048, so
+2048/512 should cost about the same as 1024/256 per second. An invalid pair is
+ignored and the defaults stay. 2048 needs a build with `NATIVE_MAX_FFT=2048`,
+which moves the looper from DTCM to AXI SRAM (`native-axi-ram.lds`) and may cost
+speed; the default `NATIVE_MAX_FFT=1024` keeps it in DTCM and rejects 2048.
+Use a fresh build directory when changing it.
 
-- LED 1 red: the foreground observed no completed callback for 100 ms after
-  at least one callback had completed.
-- LED 2 red: a completed callback reached its full time budget.
-- LED 3 red/green/blue: respectively, input-grain preparation,
-  analysis+synthesis, or Bungee `preroll` took at least 25% of a callback
-  budget in one call. Colors combine when more than one threshold is hit.
-- LED 4 red: a callback observed no foreground progress for 100 ms after
-  the foreground had started.
+Cubic interpolation was measured on a host probe: with an 8 kHz tone at pitch 0.7
+and 1.5 the signal-to-distortion ratio improved from about 28 to 36 and from 27
+to 41 dB, and it made no difference at 2 kHz. It still has no anti-alias filter,
+so large upward pitch shifts can alias. The quiet-bin gate is a gentler fix for
+gurgle on noisy material, since phase-propagating bins that are mostly noise
+adds little; it also skips the rotation for those bins, which saves a little
+CPU. Both need listening tests.
+The CMSIS FFT setup (`shared/src/CmsisFft.c`) and alignment-safe bit-reversal
+helper allocate once at initialization, not during grain processing. See
+[`reference-docs/bungee-experiment.md`](reference-docs/bungee-experiment.md)
+for why the former Bungee engine was removed.
 
-The 256-frame, 48 kHz budget is about 5.33 ms, so the per-stage threshold is
-about 1.33 ms. The stage maxima are individual calls, not totals across a
-callback. LED updates require the foreground to run; a complete lockup may
-prevent a warning from being displayed. The measurements can themselves add
-overhead, and the 100 ms watchdog observations cannot determine the cause of
-a stall. Exercise and read the indicators after turning the loop level down.
-The portable progress watchdog checks run with `make test-progress-watchdog`.
+Run `make test-native-vocoder test-native-stereo` for host reconstruction,
+tone pitch and speed, forward/reverse window wraps, stereo independence, and
+basic recording/overdub/erase/level tests. These are not a complete audio
+quality evaluation and do not measure Daisy performance. This is a prototype:
+linear pitch resampling has no anti-alias filter, stereo phases are processed
+independently, and changing controls, transient quality, CPU load and startup
+cost need further measurement on hardware.
+`make test-native-transients` checks the optional reset on synthetic impulses
+and repeats the native tone and window tests with it enabled.
+`make test-native-record-controls` checks shifted levels, record gestures and
+overdub arithmetic. `make test-native-passes` separately checks a synthetic mono record/release
+against three unity-speed, unity-pitch playback passes, including loop seams.
 
 For a bounded audio-callback timing experiment, set
-`CPU_LOAD_DIAGNOSTIC=1 CALLBACK_DEADLINE_DIAGNOSTIC=1` without stall or
-async diagnostics. Without stage timing enabled, it uses the indicators
-described below. After recording, raising Loop measures the next 375
+`CPU_LOAD_DIAGNOSTIC=1 CALLBACK_DEADLINE_DIAGNOSTIC=1`. After recording, raising Loop measures the next 375
 playback callbacks for a 256-frame build (two seconds of audio), then mutes
 the loop until reset so the foreground can display the latched results.
 LED 1 green means the measurement completed; LED 2 red means at least one
@@ -369,49 +314,8 @@ Callback timing excludes libDaisy's surrounding audio conversions and does
 not directly measure DMA deadlines. A delayed or missing LED 1 is inconclusive,
 and LED updates still depend on the foreground running. Reset to repeat; the
 measurement itself adds overhead. Run `make test-deadline-probe` for the
-timer threshold checks and `make test-stereo-isolation` for host comparisons
+timer threshold checks and `make test-native-stereo` for host comparisons
 of the stereo looper with independent mono voices.
-
-For a rough breakdown over the same measurement window, add
-`BUNGEE_STAGE_TIMING_DIAGNOSTIC=1`. LED 1 is green on completion. LEDs 2,
-3 and 4 show total stereo Bungee analysis, Bungee synthesis, and the
-remaining user-callback work (including grain-input preparation) respectively. Each indicates
-its share of the total callback budget: off below 25%, green 25–49%, yellow
-50–74%, red 75–99%, or magenta at least 100%. These are aggregate durations
-including interrupt preemption and measurement overhead; a single bin can
-exceed 100%, and the bins do not individually show maximum callback latency.
-DMA and libDaisy conversions are outside the measured user callback.
-
-For an experimental scheduled background-worker test, add
-`BUNGEE_ASYNC_DIAGNOSTIC=1`. Bungee generation runs in a low-priority PendSV
-handler, which is preemptible by the higher-priority audio DMA interrupt. It
-fills bounded single-producer/single-consumer queues to 512 prepared samples;
-the audio callback only consumes them. PendSV processes one bounded batch per
-audio-callback request and does not self-reschedule, allowing the foreground
-loop to run even when Bungee cannot produce output. While recording,
-monitoring uses the direct reader and Bungee is paused, then reset and resumed
-after record release. This is a diagnostic architecture, not a default mode:
-queue underruns produce gaps in the loop return. LED 2 latches red if the
-audio callback requests a sample after the worker has started but the output
-queue is empty; LED 3 turns amber at 80% average audio-callback load. For
-example, to test the left-only 24 kHz path with 256-frame audio blocks:
-`CPU_LOAD_DIAGNOSTIC=1 BUNGEE_LEFT_ONLY_DIAGNOSTIC=1 BUNGEE_LOW_RATE_DIAGNOSTIC=1 BUNGEE_LOW_RATE_HZ=24000 BUNGEE_ASYNC_DIAGNOSTIC=1 AUDIO_BLOCK_SIZE=256 BUILD_DIR=build-bungee-24k-pendsv ./scripts/flash-aurora-dfu.sh`.
-
-For a higher-bandwidth comparison, set `BUNGEE_LOW_RATE_HZ=32000` and use a
-distinct build directory, for example
-`CPU_LOAD_DIAGNOSTIC=1 BUNGEE_LEFT_ONLY_DIAGNOSTIC=1 BUNGEE_LOW_RATE_DIAGNOSTIC=1 BUNGEE_LOW_RATE_HZ=32000 BUILD_DIR=build-bungee-32k-cpu ./scripts/flash-aurora-dfu.sh`.
-This preserves frequencies below approximately 14.4 kHz before conversion
-back to the 48 kHz hardware rate. Verify the adapter with
-`make test-low-rate BUNGEE_LOW_RATE_HZ=32000`.
-
-To test the same 32 kHz left-only path with a 256-frame audio block, use
-`CPU_LOAD_DIAGNOSTIC=1 BUNGEE_LEFT_ONLY_DIAGNOSTIC=1 BUNGEE_LOW_RATE_DIAGNOSTIC=1 BUNGEE_LOW_RATE_HZ=32000 AUDIO_BLOCK_SIZE=256 BUILD_DIR=build-bungee-32k-block256 ./scripts/flash-aurora-dfu.sh`.
-
-Hop-adjustment comparisons are currently unsafe on the Aurora: both `0` and
-`+1` builds stopped during left Bungee initialization (LED 1 stayed blue), so
-they did not reach audio startup. The `-1` Bungee build starts but overloads
-the audio callback; the Bungee-bypass build starts with clean audio and no
-callback overrun.
 
 USB startup logging and its readiness wait are disabled while USB persistence
 is unused; this avoids delaying audio startup for a drive that the prototype
@@ -435,7 +339,7 @@ The staged binary is `Karma.bin`; safely eject the drive, insert it into Aurora,
 and power-cycle the module. Override the ARM toolchain path with
 `GCC_PATH=/path/to/gcc-arm-none-eabi/bin`.
 
-Run portable looper/control tests with `make test`. For Phase 2 hardware
+Run portable native looper/control tests with `make test`. For Phase 2 hardware
 testing, flash with `./scripts/flash-aurora-dfu.sh`. For L mode, patch a source
 to In L and monitor Out L; for R mode use In R and Out R. LR uses both direct
 routes. Check recording with Mix fully wet for playback and test Freeze erase

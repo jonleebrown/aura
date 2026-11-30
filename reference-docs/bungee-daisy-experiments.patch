@@ -1,0 +1,615 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 13115d4..c459765 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -2,6 +2,14 @@ set(BUNGEE_VERSION 0.0.0 CACHE STRING "Bungee version string")
+ set(BUNGEE_SELF_TEST 0 CACHE STRING "Enable Bungee self tests (0=off, 1=fast, 2=full)")
+ option(BUNGEE_BUILD_SHARED_LIBRARY "Build shared, dynamic Bungee library in addition to a static libary" ON)
+ option(BUNGEE_INSTALL_FRAMEWORK "Install as a framework" OFF)
++option(BUNGEE_UNIT_PHASE "Use sine and cosine instead of complex exponential for phase rotation" OFF)
++option(BUNGEE_FAST_ATAN2 "Use an approximate atan2 for spectral phase" OFF)
++option(BUNGEE_COMPACT_PARTIALS "Allocate partial buffers only for the two active grains" OFF)
++option(BUNGEE_SCALAR_PFFFT "Disable PFFFT SIMD for comparison with scalar targets" OFF)
++option(BUNGEE_BUILD_PHASE_BENCHMARK "Build the phase optimization benchmark and tests" OFF)
++option(BUNGEE_CMSIS_FFT "Use CMSIS-DSP for supported real FFT sizes" OFF)
++option(BUNGEE_CMSIS_VECTORS "Use CMSIS-DSP window and overlap-add operations" OFF)
++set(BUNGEE_CMSIS_ROOT "" CACHE PATH "Path to CMSIS containing DSP and Include directories")
+ set(BUNGEE_PRESET "" CACHE STRING "Name of the preset that we're building")
+ 
+ if (BUNGEE_BUILD_SHARED_LIBRARY)
+@@ -38,11 +46,42 @@ target_compile_definitions(bungee_library PRIVATE
+   BUNGEE_SELF_TEST=${BUNGEE_SELF_TEST}
+   eigen_assert=BUNGEE_ASSERT1
+   EIGEN_DONT_PARALLELIZE=1
++  BUNGEE_UNIT_PHASE=$<BOOL:${BUNGEE_UNIT_PHASE}>
++  BUNGEE_FAST_ATAN2=$<BOOL:${BUNGEE_FAST_ATAN2}>
++  BUNGEE_COMPACT_PARTIALS=$<BOOL:${BUNGEE_COMPACT_PARTIALS}>
++  BUNGEE_CMSIS_FFT=$<BOOL:${BUNGEE_CMSIS_FFT}>
++  BUNGEE_CMSIS_VECTORS=$<BOOL:${BUNGEE_CMSIS_VECTORS}>
+   $<$<CONFIG:Debug>:EIGEN_RUNTIME_NO_MALLOC=1>
+ )
+ set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/src/version.cpp PROPERTIES COMPILE_DEFINITIONS BUNGEE_VERSION=\"${BUNGEE_VERSION}\")
+-target_compile_options(bungee_library PRIVATE $<$<CXX_COMPILER_ID:GNU,Clang>:-fwrapv>)
++target_compile_options(bungee_library PRIVATE $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-fwrapv>)
+ target_link_libraries(bungee_library PRIVATE pffft)
++if (BUNGEE_CMSIS_FFT OR BUNGEE_CMSIS_VECTORS)
++  if (NOT EXISTS "${BUNGEE_CMSIS_ROOT}/DSP/Include/arm_math.h")
++    message(FATAL_ERROR "BUNGEE_CMSIS_ROOT must point to a CMSIS directory with DSP/Include/arm_math.h")
++  endif()
++  set(CMSIS_DSP "${BUNGEE_CMSIS_ROOT}/DSP")
++  add_library(bungee_cmsis STATIC src/CmsisBackend.c)
++  target_compile_definitions(bungee_cmsis PRIVATE BUNGEE_CMSIS_FFT=$<BOOL:${BUNGEE_CMSIS_FFT}> BUNGEE_CMSIS_VECTORS=$<BOOL:${BUNGEE_CMSIS_VECTORS}>)
++  target_include_directories(bungee_cmsis PUBLIC "${CMSIS_DSP}/Include" "${BUNGEE_CMSIS_ROOT}/Include")
++  if (NOT CMAKE_CROSSCOMPILING)
++    target_compile_definitions(bungee_cmsis PUBLIC ARM_MATH_CM0)
++  endif()
++  if (BUNGEE_CMSIS_FFT)
++    target_sources(bungee_cmsis PRIVATE
++      src/CmsisBitReverse.c
++      "${CMSIS_DSP}/Source/TransformFunctions/arm_cfft_f32.c"
++      "${CMSIS_DSP}/Source/TransformFunctions/arm_cfft_radix8_f32.c"
++      "${CMSIS_DSP}/Source/TransformFunctions/arm_rfft_fast_f32.c"
++      "${CMSIS_DSP}/Source/CommonTables/arm_common_tables.c")
++  endif()
++  if (BUNGEE_CMSIS_VECTORS)
++    target_sources(bungee_cmsis PRIVATE
++      "${CMSIS_DSP}/Source/BasicMathFunctions/arm_mult_f32.c"
++      "${CMSIS_DSP}/Source/BasicMathFunctions/arm_add_f32.c")
++  endif()
++  target_link_libraries(bungee_library PRIVATE bungee_cmsis)
++endif()
+ if (ANDROID)
+   target_link_libraries(bungee_library PRIVATE log)
+ endif()
+@@ -63,6 +102,29 @@ add_library(pffft EXCLUDE_FROM_ALL STATIC
+   submodules/pffft/fftpack.c
+ )
+ target_compile_options(pffft PRIVATE -ffast-math -fno-finite-math-only -fno-exceptions)
++if (BUNGEE_SCALAR_PFFFT)
++  target_compile_definitions(pffft PRIVATE PFFFT_SIMD_DISABLE=1)
++endif()
++
++if (BUNGEE_BUILD_PHASE_BENCHMARK)
++  enable_testing()
++  add_executable(bungee_phase_benchmark tests/phase_benchmark.cpp)
++  target_include_directories(bungee_phase_benchmark PRIVATE .)
++  target_link_libraries(bungee_phase_benchmark PRIVATE bungee_library)
++  add_test(NAME full_grain_render COMMAND bungee_phase_benchmark --verify)
++  add_executable(bungee_phase_test tests/phase_test.cpp)
++  target_include_directories(bungee_phase_test PRIVATE . submodules/eigen)
++  add_test(NAME phase_math COMMAND bungee_phase_test)
++  add_executable(bungee_memory_test tests/memory_test.cpp)
++  target_include_directories(bungee_memory_test PRIVATE . submodules/eigen)
++  target_compile_definitions(bungee_memory_test PRIVATE BUNGEE_COMPACT_PARTIALS=$<BOOL:${BUNGEE_COMPACT_PARTIALS}>)
++  target_link_libraries(bungee_memory_test PRIVATE bungee_library)
++  add_test(NAME partials_memory COMMAND bungee_memory_test)
++  add_executable(bungee_fft_test tests/fft_test.cpp)
++  target_include_directories(bungee_fft_test PRIVATE . submodules/eigen)
++  target_link_libraries(bungee_fft_test PRIVATE bungee_library)
++  add_test(NAME fft_roundtrip COMMAND bungee_fft_test)
++endif()
+ 
+ # Installation
+ if (BUNGEE_BUILD_SHARED_LIBRARY)
+diff --git a/README.md b/README.md
+index 249e07f..1530b55 100644
+--- a/README.md
++++ b/README.md
+@@ -47,6 +47,73 @@ Every commit pushed to this repo's main branch is automatically tagged and built
+ 
+ Bungee operates on discrete, overlapping "grains" of audio, typically processing around 100 grains per second. Parameters such as position and pitch are provided on a per-grain basis so that they can be changed continuously as audio rendering progresses.
+ 
++### Experimental scalar-target optimizations
++
++The following independent CMake options default to `OFF` and can also be
++defined as `0` or `1` when compiling the sources without CMake:
++
++* `BUNGEE_UNIT_PHASE`: use `sin` and `cos` for unit-magnitude spectral
++  rotations instead of a general complex exponential. Floating-point results
++  may differ slightly.
++* `BUNGEE_FAST_ATAN2`: use an approximate phase angle. This changes numerical
++  results. It passes the current synthetic host comparisons but is not
++  guaranteed to be transparent.
++* `BUNGEE_COMPACT_PARTIALS`: reserve partial buffers only for the two active
++  grains. At a 2048-point FFT this avoids two 8192-byte reservations per
++  stretcher, excluding allocator overhead.
++* `BUNGEE_CMSIS_FFT`: use the supplied CMSIS-DSP real FFT for lengths
++  32 through 4096 and PFFFT for other lengths. The CMSIS path copies its
++  input into a per-size scratch buffer and restores PFFFT's unnormalized
++  inverse convention. The 24 kHz impulse-train host scenario exceeds the 1% threshold;
++  leave this experimental until the differences have been investigated.
++* `BUNGEE_CMSIS_VECTORS`: use CMSIS-DSP multiply and add for analysis
++  windowing and synthesis overlap-add. This is not a conversion of every Eigen
++  operation; a multiply and add can require an extra pass.
++
++The CMSIS options require a `BUNGEE_CMSIS_ROOT` CMake path containing
++`DSP` and `Include`. This experiment targets the CMSIS version bundled with
++the Aurora SDK. The supplied CMSIS FFT initializer has sizes disabled, so the
++backend selects its existing tables directly and checks transform lengths.
++
++To compare these on the host using scalar PFFFT, CMake and Python 3:
++
++```sh
++python3 tests/compare_phase.py --cmsis-root /path/to/CMSIS
++python3 tests/compare_phase.py --cmsis-root /path/to/CMSIS --audio-dir /path/to/new/listening-comparison
++```
++
++The script builds each option separately and together, disables Eigen
++vectorization as well as PFFFT SIMD, runs math, FFT, allocation and repeated
++full-grain render tests, compares rendered samples against the baseline (maximum 1%
++normalized RMS difference per scenario), and prints the median of three timing
++runs. It reports all comparisons before returning a nonzero exit status if
++any scenario exceeds the threshold.
++Optional 16-bit WAVs include baseline, fast-atan2, CMSIS FFT, CMSIS vectors,
++and combined output for listening comparisons; the script refuses to
++overwrite existing WAVs. The synthetic scenarios cover mono, stereo, silence,
++transients, reverse playback, pitch and speed changes, modulated silence, and
++flushing. They do not replace listening tests on real material. The host
++compiler and math library may still use host-specific instructions. Host
++performance does not predict Cortex-M7 performance.
++
++In the current Mac run, CMSIS FFT passes direct transform tests and all
++end-to-end scenarios except the synthetic 24 kHz impulse train, whose
++normalized RMS difference is about 107%. An exploratory relative tolerance in
++spectral peak comparisons reduced that difference to about 1.5%, but also
++changes the PFFFT algorithm and still missed the threshold; it was not kept.
++Nearly equal spectral peaks are a possible cause, not a confirmed diagnosis.
++The CMSIS vector results were identical to the baseline on the tested inputs.
++
++The scalar full-grain tests also exposed a pre-existing out-of-bounds peak
++search sentinel and uninitialized spectral state on expanding valid-bin
++counts. These are now addressed for all builds, including options-off builds.
++The CMake and Aurora builds enable `-fwrapv` where supported because Bungee's
++phase arithmetic relies on signed wraparound.
++
++These options do not move allocations into DTCM, change worker scheduling, or
++enable unsafe global fast-math flags. Host CMSIS uses its portable Cortex-M0
++configuration; timing differs from its Cortex-M7 build.
++
+ The Bungee API supports two modes of operation: "granular" and "streaming". Both modes offer identical audio quality and similar CPU performance. Developers should select the mode that best suits the needs of their application.
+ 
+ | Mode | Granular | Streaming |
+diff --git a/src/CmsisBackend.c b/src/CmsisBackend.c
+new file mode 100644
+index 0000000..888873b
+--- /dev/null
++++ b/src/CmsisBackend.c
+@@ -0,0 +1,56 @@
++/* SPDX-License-Identifier: MPL-2.0 */
++#include "CmsisBackend.h"
++#include "arm_math.h"
++#if BUNGEE_CMSIS_FFT
++#include "arm_common_tables.h"
++#include <stdlib.h>
++
++void *bungee_cmsis_fft_create(int length)
++{
++	arm_rfft_fast_instance_f32 *instance = calloc(1, sizeof(*instance));
++	if (!instance)
++		return NULL;
++	instance->fftLenRFFT = length;
++	instance->Sint.fftLen = length / 2;
++	switch (length)
++	{
++#define BUNGEE_FFT_SIZE(N, HALF) \
++	case N: \
++		instance->Sint.bitRevLength = ARMBITREVINDEXTABLE_##HALF##_TABLE_LENGTH; \
++		instance->Sint.pBitRevTable = armBitRevIndexTable##HALF; \
++		instance->Sint.pTwiddle = twiddleCoef_##HALF; \
++		instance->pTwiddleRFFT = (float *)twiddleCoef_rfft_##N; \
++		break
++		BUNGEE_FFT_SIZE(32, 16);
++		BUNGEE_FFT_SIZE(64, 32);
++		BUNGEE_FFT_SIZE(128, 64);
++		BUNGEE_FFT_SIZE(256, 128);
++		BUNGEE_FFT_SIZE(512, 256);
++		BUNGEE_FFT_SIZE(1024, 512);
++		BUNGEE_FFT_SIZE(2048, 1024);
++		BUNGEE_FFT_SIZE(4096, 2048);
++#undef BUNGEE_FFT_SIZE
++	default:
++		free(instance);
++		return NULL;
++	}
++	return instance;
++}
++
++void bungee_cmsis_fft_destroy(void *instance) { free(instance); }
++void bungee_cmsis_fft_run(void *instance, float *input, float *output, int inverse)
++{
++	arm_rfft_fast_f32(instance, input, output, inverse);
++}
++#endif
++
++#if BUNGEE_CMSIS_VECTORS
++void bungee_cmsis_mult(const float *a, const float *b, float *out, uint32_t count)
++{
++	arm_mult_f32((float *)a, (float *)b, out, count);
++}
++void bungee_cmsis_add(const float *a, const float *b, float *out, uint32_t count)
++{
++	arm_add_f32((float *)a, (float *)b, out, count);
++}
++#endif
+diff --git a/src/CmsisBackend.h b/src/CmsisBackend.h
+new file mode 100644
+index 0000000..8e164d1
+--- /dev/null
++++ b/src/CmsisBackend.h
+@@ -0,0 +1,15 @@
++// SPDX-License-Identifier: MPL-2.0
++#pragma once
++#include <stdint.h>
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++void *bungee_cmsis_fft_create(int length);
++void bungee_cmsis_fft_destroy(void *instance);
++void bungee_cmsis_fft_run(void *instance, float *input, float *output, int inverse);
++void bungee_cmsis_mult(const float *a, const float *b, float *out, uint32_t count);
++void bungee_cmsis_add(const float *a, const float *b, float *out, uint32_t count);
++#ifdef __cplusplus
++}
++#endif
+diff --git a/src/CmsisBitReverse.c b/src/CmsisBitReverse.c
+new file mode 100644
+index 0000000..377ce9c
+--- /dev/null
++++ b/src/CmsisBitReverse.c
+@@ -0,0 +1,16 @@
++/* SPDX-License-Identifier: MPL-2.0 */
++#include <stdint.h>
++#include <string.h>
++
++void arm_bitreversal_32(uint32_t *data, uint16_t length, const uint16_t *table)
++{
++	unsigned char *bytes = (unsigned char *)data;
++	for (uint16_t i = 0; i < length; i += 2)
++	{
++		uint32_t a[2], b[2];
++		memcpy(a, bytes + table[i], sizeof(a));
++		memcpy(b, bytes + table[i + 1], sizeof(b));
++		memcpy(bytes + table[i], b, sizeof(b));
++		memcpy(bytes + table[i + 1], a, sizeof(a));
++	}
++}
+diff --git a/src/FastPhase.h b/src/FastPhase.h
+new file mode 100644
+index 0000000..7dee867
+--- /dev/null
++++ b/src/FastPhase.h
+@@ -0,0 +1,35 @@
++// SPDX-License-Identifier: MPL-2.0
++
++#pragma once
++
++#include <cmath>
++#include <complex>
++#include <numbers>
++
++namespace Bungee::FastPhase {
++
++inline float argument(float y, float x)
++{
++	if (!std::isfinite(x) || !std::isfinite(y) || (x == 0.f && y == 0.f))
++		return std::atan2(y, x);
++
++	const float ax = std::abs(x);
++	const float ay = std::abs(y);
++	const bool steep = ay > ax;
++	const float z = steep ? ax / ay : ay / ax;
++	const float z2 = z * z;
++	float angle = z * (0.999866f + z2 * (-0.3302995f
++		+ z2 * (0.180141f + z2 * (-0.085133f + z2 * 0.0208351f))));
++	if (steep)
++		angle = std::numbers::pi_v<float> / 2.f - angle;
++	if (std::signbit(x))
++		angle = std::numbers::pi_v<float> - angle;
++	return std::copysign(angle, y);
++}
++
++inline std::complex<float> unitRotation(float angle)
++{
++	return {std::cos(angle), std::sin(angle)};
++}
++
++} // namespace Bungee::FastPhase
+diff --git a/src/Fourier.cpp b/src/Fourier.cpp
+index 6f7983f..495590b 100644
+--- a/src/Fourier.cpp
++++ b/src/Fourier.cpp
+@@ -5,6 +5,11 @@
+ #include "Assert.h"
+ 
+ #include "pffft.h"
++#if BUNGEE_CMSIS_FFT
++#include "CmsisBackend.h"
++#include <algorithm>
++#include <vector>
++#endif
+ namespace Bungee::Fourier {
+ 
+ #ifndef BUNGEE_USE_PFFFT
+@@ -27,10 +32,68 @@ struct Pffft
+ 		void forward(int log2TransformLength, float *t, std::complex<float> *f) const;
+ 		void inverse(int log2TransformLength, float *t, std::complex<float> *f) const;
+ 	};
++		typedef Kernel Forward;
++		typedef Kernel Inverse;
++	};
+ 
+-	typedef Kernel Forward;
+-	typedef Kernel Inverse;
+-};
++	#if BUNGEE_CMSIS_FFT
++	struct Cmsis
++	{
++		struct Kernel
++		{
++			void *instance{};
++			mutable std::vector<float> scratch;
++			Pffft::Kernel *fallback{};
++
++			explicit Kernel(int log2TransformLength);
++			~Kernel() { delete fallback; bungee_cmsis_fft_destroy(instance); }
++			void forward(int log2TransformLength, float *t, std::complex<float> *f) const;
++			void inverse(int log2TransformLength, float *t, std::complex<float> *f) const;
++		};
++		typedef Kernel Forward;
++		typedef Kernel Inverse;
++	};
++
++	Cmsis::Kernel::Kernel(int log2TransformLength)
++	{
++		const int length = 1 << log2TransformLength;
++		if (length < 32 || length > 4096)
++		{
++			fallback = new Pffft::Kernel(log2TransformLength);
++			return;
++		}
++		instance = bungee_cmsis_fft_create(length);
++		if (!instance)
++		{
++			std::fprintf(stderr, "Bungee: CMSIS FFT setup failed for length %d\n", length);
++			std::abort();
++		}
++		scratch.resize(length);
++	}
++
++	void Cmsis::Kernel::forward(int log2TransformLength, float *t, std::complex<float> *f) const
++	{
++		if (fallback)
++			return fallback->forward(log2TransformLength, t, f);
++		const auto length = 1 << log2TransformLength;
++		std::copy_n(t, length, scratch.data());
++		bungee_cmsis_fft_run(instance, scratch.data(), reinterpret_cast<float *>(f), 0);
++		f[length / 2] = f[0].imag();
++		f[0].imag(0.f);
++	}
++
++	void Cmsis::Kernel::inverse(int log2TransformLength, float *t, std::complex<float> *f) const
++	{
++		if (fallback)
++			return fallback->inverse(log2TransformLength, t, f);
++		const auto length = 1 << log2TransformLength;
++		std::copy_n(reinterpret_cast<const float *>(f), length, scratch.data());
++		scratch[1] = f[length / 2].real();
++		bungee_cmsis_fft_run(instance, scratch.data(), t, 1);
++		for (int i = 0; i < length; ++i)
++			t[i] *= length;
++	}
++	#endif
+ 
+ Pffft::Kernel::Kernel(int log2TransformLength) :
+ 	p(pffft_new_setup(1 << log2TransformLength, PFFFT_REAL))
+@@ -61,7 +124,11 @@ void Pffft::Kernel::inverse(int log2TransformLength, float *t, std::complex<floa
+ 
+ } // namespace
+ 
++#if BUNGEE_CMSIS_FFT
++typedef Cache<Cmsis, 20> Implementation;
++#else
+ typedef Cache<Pffft, 20> Implementation;
++#endif
+ 
+ Transforms::Transforms()
+ {
+diff --git a/src/Grain.cpp b/src/Grain.cpp
+index 8b120ef..f9d0165 100644
+--- a/src/Grain.cpp
++++ b/src/Grain.cpp
+@@ -19,9 +19,11 @@ Grain::Grain(int log2SynthesisHop, int channelCount) :
+ {
+ 	request.position = request.speed = std::numeric_limits<float>::quiet_NaN();
+ 	request.pitch = 1.;
+-	Fourier::resize<true>(log2TransformLength, 1, energy);
++	Fourier::resize<true>(log2TransformLength, 1, energy, 2);
+ 	Fourier::resize<true>(log2TransformLength, 1, rotation);
++#if !BUNGEE_COMPACT_PARTIALS
+ 	partials.reserve(1 << log2TransformLength);
++#endif
+ }
+ 
+ InputChunk Grain::specify(const Request &r, Grain &previous, SampleRates sampleRates, int log2SynthesisHop, double bufferStartPosition, Internal::Instrumentation &instrumentation)
+diff --git a/src/Grains.cpp b/src/Grains.cpp
+index fe428b3..deb27b9 100644
+--- a/src/Grains.cpp
++++ b/src/Grains.cpp
+@@ -22,8 +22,8 @@ void Grains::prepare()
+ 	// Only grains 0 and 1 need these buffers.
+ 	Fourier::resize<true>(log2TransformLength, 1, (*this)[0].phase);
+ 	Fourier::resize<true>(log2TransformLength, 1, (*this)[1].phase);
+-	Fourier::resize<true>(log2TransformLength, 1, (*this)[0].energy);
+-	Fourier::resize<true>(log2TransformLength, 1, (*this)[1].energy);
++	Fourier::resize<true>(log2TransformLength, 1, (*this)[0].energy, 2);
++	Fourier::resize<true>(log2TransformLength, 1, (*this)[1].energy, 2);
+ 	Fourier::resize<true>(log2TransformLength, 1, (*this)[0].rotation);
+ 	Fourier::resize<true>(log2TransformLength, 1, (*this)[1].rotation);
+ 	(*this)[0].partials.reserve(1 << log2TransformLength);
+diff --git a/src/Input.cpp b/src/Input.cpp
+index 3d4bda0..a11c1a8 100644
+--- a/src/Input.cpp
++++ b/src/Input.cpp
+@@ -7,6 +7,9 @@
+ #include "log2.h"
+ 
+ #include <numbers>
++#if BUNGEE_CMSIS_VECTORS
++#include "CmsisBackend.h"
++#endif
+ 
+ namespace Bungee {
+ 
+@@ -42,7 +45,13 @@ int Input::applyAnalysisWindow(const Eigen::Ref<const Eigen::ArrayXXf> &input, i
+ 		const int unmuted = half - muteHead - muteTail;
+ 
+ 		windowedInput.topRows(muteHead).setZero();
++#if BUNGEE_CMSIS_VECTORS
++		for (int c = 0; c < input.cols(); ++c)
++			bungee_cmsis_mult(input.col(c).data() + input.rows() / 2 + muteHead,
++				window.data() + muteHead, windowedInput.col(c).data() + muteHead, unmuted);
++#else
+ 		windowedInput.middleRows(muteHead, unmuted) = input.middleRows(input.rows() / 2 + muteHead, unmuted).colwise() * window.segment(muteHead, unmuted);
++#endif
+ 		windowedInput.middleRows(half - muteTail, muteTail).setZero();
+ 	}
+ 
+@@ -53,7 +62,14 @@ int Input::applyAnalysisWindow(const Eigen::Ref<const Eigen::ArrayXXf> &input, i
+ 		const int unmuted = half - muteHead - muteTail;
+ 
+ 		windowedInput.middleRows(half, muteHead).setZero();
++#if BUNGEE_CMSIS_VECTORS
++		for (int c = 0; c < input.cols(); ++c)
++			bungee_cmsis_mult(input.col(c).data() + input.rows() / 2 - half + muteHead,
++				window.data() + window.rows() - muteTail - unmuted,
++				windowedInput.col(c).data() + half + muteHead, unmuted);
++#else
+ 		windowedInput.middleRows(half + muteHead, unmuted) = input.middleRows(input.rows() / 2 - half + muteHead, unmuted).colwise() * window.segment(window.rows() - muteTail - unmuted, unmuted);
++#endif
+ 		windowedInput.bottomRows(muteTail).setZero();
+ 	}
+ 
+diff --git a/src/Output.cpp b/src/Output.cpp
+index bf6d022..ffc79ff 100644
+--- a/src/Output.cpp
++++ b/src/Output.cpp
+@@ -4,6 +4,9 @@
+ #include "Output.h"
+ #include "Grains.h"
+ #include "Window.h"
++#if BUNGEE_CMSIS_VECTORS
++#include "CmsisBackend.h"
++#endif
+ 
+ namespace Bungee {
+ 
+@@ -36,10 +39,20 @@ void Output::applySynthesisWindow(int log2SynthesisHop, Grains &grains, const Ei
+ 			auto j = (i + hopsPerTransform - 2) % hopsPerTransform;
+ 			auto inputSegment = inverseTransformed.middleRows(quadrantSize * j, quadrantSize);
+ 
++#if BUNGEE_CMSIS_VECTORS
++			for (int c = 0; c < inverseTransformed.cols(); ++c)
++			{
++				float *dest = lappedSynthesisBuffer.unpadded().col(c).data() + i * quadrantSize;
++				bungee_cmsis_mult(inputSegment.col(c).data(), windowSegment.data(), dest, quadrantSize);
++				if (i < 3)
++					bungee_cmsis_add(dest, dest + quadrantSize, dest, quadrantSize);
++			}
++#else
+ 			if (i < 3)
+ 				lappedSynthesisBuffer.unpadded().middleRows(i * quadrantSize, quadrantSize) = inputSegment.colwise() * windowSegment + lappedSynthesisBuffer.unpadded().middleRows((i + 1) * quadrantSize, quadrantSize);
+ 			else
+ 				lappedSynthesisBuffer.unpadded().middleRows(i * quadrantSize, quadrantSize) = inputSegment.colwise() * windowSegment;
++#endif
+ 		}
+ 	}
+ 	else
+diff --git a/src/Partials.cpp b/src/Partials.cpp
+index e2575e4..558d30f 100644
+--- a/src/Partials.cpp
++++ b/src/Partials.cpp
+@@ -7,9 +7,8 @@ namespace Bungee::Partials {
+ 
+ void enumerate(std::vector<Partial> &partials, int n, Eigen::Ref<Eigen::ArrayX<float>> energy)
+ {
+-	float undo[] = {-1.f, 0.f};
+-	std::swap(energy[n], undo[0]);
+-	std::swap(energy[n + 1], undo[1]);
++	energy[n] = -1.f;
++	energy[n + 1] = 0.f;
+ 
+ 	partials.resize(partials.capacity());
+ 
+@@ -31,8 +30,6 @@ void enumerate(std::vector<Partial> &partials, int n, Eigen::Ref<Eigen::ArrayX<f
+ 
+ 	BUNGEE_ASSERT1(partials.back().end == n);
+ 
+-	std::swap(energy[n], undo[0]);
+-	std::swap(energy[n + 1], undo[1]);
+ }
+ 
+ inline void suppressPartial(std::vector<Partial> &partials, int i, const Eigen::Ref<const Eigen::ArrayX<float>> energy)
+diff --git a/src/Stretcher.cpp b/src/Stretcher.cpp
+index a56941a..b42428f 100644
+--- a/src/Stretcher.cpp
++++ b/src/Stretcher.cpp
+@@ -5,6 +5,7 @@
+ 
+ #include "Stretcher.h"
+ #include "Assert.h"
++#include "FastPhase.h"
+ #include "Instrumentation.h"
+ #include "Resample.h"
+ #include "Synthesis.h"
+@@ -69,6 +70,8 @@ void Internal::Stretcher::analyseGrain(const float *data, std::ptrdiff_t stride,
+ 		grain.validBinCount = std::min<int>(std::ceil(n / grain.resampleOperations.output.ratio), n) + 1;
+ 		grain.validBinCount = std::min(grain.validBinCount, std::numeric_limits<decltype(Partials::Partial::end)>::max() - 1);
+ 		transformed.middleRows(grain.validBinCount, n + 1 - grain.validBinCount).setZero();
++		grain.phase.setZero();
++		grain.energy.setZero();
+ 
+ 		grain.log2TransformLength = log2TransformLength;
+ 
+@@ -76,10 +79,15 @@ void Internal::Stretcher::analyseGrain(const float *data, std::ptrdiff_t stride,
+ 		{
+ 			const auto x = transformed.row(i).sum();
+ 			grain.energy[i] = x.real() * x.real() + x.imag() * x.imag();
++#if BUNGEE_FAST_ATAN2
++			grain.phase[i] = Phase::fromRadians(FastPhase::argument(x.imag(), x.real()));
++#else
+ 			grain.phase[i] = Phase::fromRadians(std::arg(x));
++#endif
+ 		}
+ 
+ 		Partials::enumerate(grain.partials, grain.validBinCount, grain.energy);
++		grain.energy[grain.validBinCount] = 0.f;
+ 
+ 		if (grain.continuous)
+ 			Partials::suppressTransientPartials(grain.partials, grain.energy, grains[1].energy);
+@@ -103,8 +111,13 @@ void Internal::Stretcher::synthesiseGrain(OutputChunk &outputChunk)
+ 
+ 		auto t = temporary.topRows(grain.validBinCount);
+ 
++#if BUNGEE_UNIT_PHASE
++		for (int i = 0; i < grain.validBinCount; ++i)
++			t[i] = FastPhase::unitRotation(Phase::toRadians(grain.rotation[i]));
++#else
+ 		t = grain.rotation.topRows(grain.validBinCount).cast<float>() * (std::complex<float>{0, std::numbers::pi_v<float> / 0x8000});
+ 		t = t.exp();
++#endif
+ 
+ 		if (grain.reverse())
+ 			transformed.topRows(grain.validBinCount) = transformed.topRows(grain.validBinCount).conjugate().colwise() * t;
+diff --git a/src/Synthesis.cpp b/src/Synthesis.cpp
+index fd8b797..e274d0f 100644
+--- a/src/Synthesis.cpp
++++ b/src/Synthesis.cpp
+@@ -40,6 +40,7 @@ struct Synthesis::Temporal
+ 
+ void Synthesis::synthesise(int log2SynthesisHop, Grain &grain, Grain &previous)
+ {
++	grain.rotation.setZero();
+ 	Stretch::Frequency(grain.analysis.speed)(grain.validBinCount, grain.rotation, grain.phase);
+ 	BUNGEE_ASSERT2(!grain.passthrough || grain.rotation.topRows(grain.validBinCount).isZero());
+ 

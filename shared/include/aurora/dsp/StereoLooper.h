@@ -1,6 +1,7 @@
 #pragma once
 
-#include "aurora/dsp/BungeeVoice.h"
+#include "aurora/dsp/KarmaTuning.h"
+#include "aurora/dsp/NativeVocoderVoice.h"
 #include "aurora/dsp/KarmaEffects.h"
 
 #include <cmath>
@@ -11,6 +12,7 @@ namespace aurora
 {
 namespace dsp
 {
+using PlaybackVoice = NativeVocoderVoice;
 class StereoLooper
 {
   public:
@@ -46,6 +48,9 @@ class StereoLooper
         // Negative values preserve the legacy dry/wet mix for existing clients.
         float inputLevel = -1.0f;
         float loopLevel = -1.0f;
+        // Negative record level preserves the existing input-monitor record tap.
+        float recordLevel = -1.0f;
+        float soundOnSound = 0.0f;
         float mix = 0.0f;
         float pan = 0.0f;
         bool record = false;
@@ -85,9 +90,6 @@ class StereoLooper
                     float* leftRepeatBuffer = nullptr,
                     float* rightRepeatBuffer = nullptr,
                     std::size_t repeatBufferCapacity = 0,
-                    float* leftBungeeScratch = nullptr,
-                    float* rightBungeeScratch = nullptr,
-                    std::size_t bungeeScratchCapacity = 0,
                     InitializationProgressCallback progress = nullptr,
                     void* progressContext = nullptr)
     {
@@ -106,9 +108,7 @@ class StereoLooper
         ReportInitializationProgress(progress,
                                      progressContext,
                                      InitializationStage::LeftVoiceBegin);
-        if (!voices_[0].Initialize(48000,
-                                   leftBungeeScratch,
-                                   bungeeScratchCapacity))
+        if (!voices_[0].Initialize(48000))
             return false;
         ReportInitializationProgress(progress,
                                      progressContext,
@@ -116,9 +116,7 @@ class StereoLooper
         ReportInitializationProgress(progress,
                                      progressContext,
                                      InitializationStage::RightVoiceBegin);
-        if (!voices_[1].Initialize(48000,
-                                   rightBungeeScratch,
-                                   bungeeScratchCapacity))
+        if (!voices_[1].Initialize(48000))
             return false;
         ReportInitializationProgress(progress,
                                      progressContext,
@@ -180,73 +178,6 @@ class StereoLooper
     bool IsRecording() const { return recording_; }
     bool IsErasing() const { return erasing_; }
     bool IsClearing() const { return clearing_; }
-    void ProcessBungeeBackground()
-    {
-#if defined(KARMA_BUNGEE_ASYNC_DIAGNOSTIC)
-        voices_[0].ProcessBackground();
-#if !defined(KARMA_BUNGEE_LEFT_ONLY_DIAGNOSTIC)
-        voices_[1].ProcessBackground();
-#endif
-#endif
-    }
-    uint32_t BungeeAsyncUnderruns() const
-    {
-#if defined(KARMA_BUNGEE_ASYNC_DIAGNOSTIC)
-        return voices_[0].AsyncUnderruns()
-             + voices_[1].AsyncUnderruns();
-#else
-        return 0;
-#endif
-    }
-    uint32_t MaxBungeeResetCycles() const
-    {
-        return voices_[0].MaxResetCycles() > voices_[1].MaxResetCycles()
-             ? voices_[0].MaxResetCycles()
-             : voices_[1].MaxResetCycles();
-    }
-    uint32_t MaxBungeeGrainCycles() const
-    {
-        return voices_[0].MaxGrainCycles() > voices_[1].MaxGrainCycles()
-             ? voices_[0].MaxGrainCycles()
-             : voices_[1].MaxGrainCycles();
-    }
-#if defined(KARMA_CALLBACK_DEADLINE_DIAGNOSTIC) \
-    && defined(KARMA_BUNGEE_STAGE_TIMING_DIAGNOSTIC)
-    void ResetMeasuredStageCycles()
-    {
-        voices_[0].ResetMeasuredStageCycles();
-        voices_[1].ResetMeasuredStageCycles();
-    }
-    void SetStageMeasurementEnabled(bool enabled)
-    {
-        voices_[0].SetStageMeasurementEnabled(enabled);
-        voices_[1].SetStageMeasurementEnabled(enabled);
-    }
-    uint64_t MeasuredAnalysisCycles() const
-    {
-        return voices_[0].MeasuredAnalysisCycles() + voices_[1].MeasuredAnalysisCycles();
-    }
-    uint64_t MeasuredSynthesisCycles() const
-    {
-        return voices_[0].MeasuredSynthesisCycles()
-             + voices_[1].MeasuredSynthesisCycles();
-    }
-#endif
-#if defined(KARMA_BUNGEE_STALL_DIAGNOSTIC)
-    uint32_t MaxBungeeInputCycles() const
-    {
-        return voices_[0].MaxInputCycles() > voices_[1].MaxInputCycles()
-             ? voices_[0].MaxInputCycles()
-             : voices_[1].MaxInputCycles();
-    }
-    uint32_t MaxBungeeAnalysisSynthesisCycles() const
-    {
-        return voices_[0].MaxAnalysisSynthesisCycles()
-                   > voices_[1].MaxAnalysisSynthesisCycles()
-             ? voices_[0].MaxAnalysisSynthesisCycles()
-             : voices_[1].MaxAnalysisSynthesisCycles();
-    }
-#endif
 
     bool TakeClearCompleted()
     {
@@ -269,6 +200,7 @@ class StereoLooper
             state.currentLength = 0.0f;
             state.currentRegionLength = 0.0f;
             state.initializedWindow = true;
+            state.heldValid = false;
             state.recording = false;
             state.recordingFromStart = false;
             state.erased = false;
@@ -351,16 +283,6 @@ class StereoLooper
         const float rightLoopGain = rightUsesLevels
                                   ? Clamp(rightParameters.loopLevel)
                                   : Clamp(rightParameters.mix);
-#if defined(KARMA_BUNGEE_ASYNC_DIAGNOSTIC)
-        voices_[0].SetAsyncEnabled(!leftParameters.record
-                                   && leftLoopGain > 0.0f);
-#if defined(KARMA_BUNGEE_LEFT_ONLY_DIAGNOSTIC)
-        voices_[1].SetAsyncEnabled(false);
-#else
-        voices_[1].SetAsyncEnabled(!rightParameters.record
-                                   && rightLoopGain > 0.0f);
-#endif
-#endif
         for (std::size_t frame = 0; frame < frameCount; ++frame)
         {
             const float left = ProcessChannel(channels_[0],
@@ -371,9 +293,6 @@ class StereoLooper
                                               leftLoopGain,
                                               leftUsesLevels,
                                               voices_[0]);
-#if defined(KARMA_BUNGEE_LEFT_ONLY_DIAGNOSTIC)
-            const float right = 0.0f;
-#else
             const float right = ProcessChannel(channels_[1],
                                                rightBuffer_,
                                                inputRight[frame],
@@ -382,26 +301,9 @@ class StereoLooper
                                                rightLoopGain,
                                                rightUsesLevels,
                                                voices_[1]);
-#endif
             outputLeft[frame] = left;
             outputRight[frame] = right;
         }
-#if defined(KARMA_BUNGEE_ASYNC_DIAGNOSTIC)
-        voices_[0].ConfigureAsync(
-            leftBuffer_,
-            RegionFrameCount(channels_[0].currentRegionLength),
-            channels_[0].currentStart,
-            channels_[0].currentLength,
-            leftParameters.speed,
-            leftParameters.pitch);
-        voices_[1].ConfigureAsync(
-            rightBuffer_,
-            RegionFrameCount(channels_[1].currentRegionLength),
-            channels_[1].currentStart,
-            channels_[1].currentLength,
-            rightParameters.speed,
-            rightParameters.pitch);
-#endif
     }
 
     void ProcessBlock(const float* inputLeft,
@@ -482,7 +384,14 @@ class StereoLooper
         float eraseGain = 1.0f;
         float eraseHoldSample = 0.0f;
         std::size_t playbackFadeRemaining = 0;
-        bool bungeeNeedsReset = true;
+        bool voiceNeedsReset = true;
+        bool directActive = false;
+        bool heldValid = false;
+        float heldStart = 0.0f;
+        float heldLength = 0.0f;
+        float heldRegionLength = 0.0f;
+        double directPosition = 0.0;
+        float directLastPhase = 0.0f;
         WindowFadePhase windowFadePhase = WindowFadePhase::Idle;
         std::size_t windowFadeSamples = 0;
         std::size_t clearProgress = 0;
@@ -491,12 +400,19 @@ class StereoLooper
         KarmaEffects effects;
     };
 
-    static constexpr float windowSlewSamples = 240.0f;
     static constexpr float eraseFadeOutSamples = 48.0f;
     static constexpr float eraseFadeInSamples = 144.0f;
-    static constexpr std::size_t jumpFadeSamples = 240;
-    static constexpr std::size_t loopPlaybackFadeSamples = 1200;
     static constexpr float jumpWindowChangeThreshold = 0.00125f;
+    static float WindowSlewSamples() { return KarmaTuning::StartLengthSmoothSamples(); }
+    static std::size_t JumpFadeSamples()
+    {
+        return static_cast<std::size_t>(KarmaTuning::JumpFadeSamples());
+    }
+    static std::size_t LoopPlaybackFadeSamples()
+    {
+        return static_cast<std::size_t>(KarmaTuning::LoopFadeSamples());
+    }
+    static float WindowHoldFraction() { return KarmaTuning::windowHoldPercent * 0.01f; }
     static constexpr float readSlipMaxSamples = 8.0f;
     static constexpr float readSlipPhaseStep = 0.0000654498469498f;
 
@@ -605,17 +521,42 @@ class StereoLooper
                          float inputGain,
                          float loopGain,
                          bool useInputLoopLevels,
-                         BungeeVoice& voice)
+                         PlaybackVoice& voice)
     {
-#if defined(KARMA_BUNGEE_BYPASS)
-        (void)voice;
-#endif
-        const float targetStart = Clamp(parameters.start)
-                                * static_cast<float>(capacity_);
-        const float targetLength = Clamp(parameters.length)
+        float targetStart = Clamp(parameters.start)
+                          * static_cast<float>(capacity_);
+        float targetLength = Clamp(parameters.length)
+                           * static_cast<float>(capacity_);
+        float targetRegionLength = Clamp(parameters.regionLength)
                                  * static_cast<float>(capacity_);
-        const float targetRegionLength = Clamp(parameters.regionLength)
-                                       * static_cast<float>(capacity_);
+        // Knob and CV noise would otherwise move the window under the vocoder
+        // on every block, so Smooth mode only follows real control changes.
+        {
+            const float holdThreshold = std::fmax(
+                2.0f, targetRegionLength * WindowHoldFraction());
+            const bool follow = !state.heldValid || state.recording
+                             || parameters.record || parameters.erase
+                             || parameters.windowUpdateMode
+                                    != WindowUpdateMode::Smooth
+                             || std::fabs(targetStart - state.heldStart)
+                                    > holdThreshold
+                             || std::fabs(targetLength - state.heldLength)
+                                    > holdThreshold
+                             || std::fabs(targetRegionLength
+                                          - state.heldRegionLength)
+                                    > holdThreshold
+                             || targetLength == 0.0f;
+            if (follow)
+            {
+                state.heldStart = targetStart;
+                state.heldLength = targetLength;
+                state.heldRegionLength = targetRegionLength;
+                state.heldValid = true;
+            }
+            targetStart = state.heldStart;
+            targetLength = state.heldLength;
+            targetRegionLength = state.heldRegionLength;
+        }
         const bool startingRecording = parameters.record && !state.recording;
         const bool stoppingRecording = !parameters.record && state.recording;
         const bool eraseNow = parameters.erase && !parameters.record;
@@ -623,7 +564,7 @@ class StereoLooper
         {
             state.windowFadePhase = ChannelState::WindowFadePhase::Idle;
             state.windowFadeSamples = 0;
-            state.bungeeNeedsReset = true;
+            state.voiceNeedsReset = true;
         }
         if (!state.initializedWindow)
         {
@@ -639,7 +580,7 @@ class StereoLooper
             state.currentRegionLength = targetRegionLength;
             if (parameters.finishRecordAtFullWindow)
                 state.phase = 0.0f;
-            state.bungeeNeedsReset = true;
+            state.voiceNeedsReset = true;
         }
         else if (!state.recording && !startingRecording && !eraseNow)
         {
@@ -652,9 +593,9 @@ class StereoLooper
                 else
                 {
                     state.currentStart += (targetStart - state.currentStart)
-                                        / windowSlewSamples;
+                                        / WindowSlewSamples();
                     state.currentLength += (targetLength - state.currentLength)
-                                         / windowSlewSamples;
+                                         / WindowSlewSamples();
                     state.currentRegionLength = targetRegionLength;
                 }
             }
@@ -668,12 +609,14 @@ class StereoLooper
                     || std::fabs(targetLength - state.currentLength) > changeThreshold
                     || std::fabs(targetRegionLength - state.currentRegionLength)
                            > changeThreshold;
-                if (targetChanged
-                    && state.windowFadePhase != ChannelState::WindowFadePhase::Out)
+                if (targetChanged)
                 {
-                    state.windowFadePhase = ChannelState::WindowFadePhase::Out;
-                    state.windowFadeSamples = 0;
+                    state.currentStart = targetStart;
+                    state.currentLength = targetLength;
+                    state.currentRegionLength = targetRegionLength;
                 }
+                state.windowFadePhase = ChannelState::WindowFadePhase::Idle;
+                state.windowFadeSamples = 0;
             }
         }
 
@@ -713,7 +656,7 @@ class StereoLooper
                             : static_cast<float>(state.writePosition
                                                  / state.currentLength);
                 state.recordingFromStart = false;
-                state.playbackFadeRemaining = loopPlaybackFadeSamples;
+                state.playbackFadeRemaining = LoopPlaybackFadeSamples();
             }
             state.recording = parameters.record;
         }
@@ -745,100 +688,88 @@ class StereoLooper
 
         const bool loopMuted = loopGain <= 0.0f;
         float wet = 0.0f;
-        bool bungeePlayback = false;
+        bool voicePlayback = false;
         if (state.currentLength > 0.0f && !eraseNow && !loopMuted)
         {
-#if defined(KARMA_BUNGEE_STREAMING_DIAGNOSTIC)
-            if (!state.recording)
-            {
-#endif
-#if defined(KARMA_BUNGEE_BYPASS)
-            wet = ReadWindow(buffer, state.phase, state, parameters.speed);
-#elif defined(KARMA_BUNGEE_DIRECT_MONITOR_DURING_RECORDING) \
-    || defined(KARMA_BUNGEE_ASYNC_DIAGNOSTIC)
             if (state.recording)
                 wet = ReadWindow(buffer, state.phase, state, parameters.speed);
+#if !defined(KARMA_NATIVE_NO_UNITY_BYPASS)
+            else if (parameters.speed == 1.0f && parameters.pitch == 1.0f)
+            {
+                // At exact 1x and unison the vocoder is an identity that only
+                // adds artifacts, so read the loop directly and re-arm it.
+                const double length = static_cast<double>(state.currentLength);
+                if (!state.directActive || state.phase != state.directLastPhase)
+                    state.directPosition = static_cast<double>(state.phase)
+                                         * length;
+                state.directActive = true;
+                state.directPosition = WrapPosition(state.directPosition, length);
+                const double regionFrames = static_cast<double>(
+                    RegionFrameCount(state.currentRegionLength));
+                const double source = WrapPosition(
+                    static_cast<double>(state.currentStart)
+                        + state.directPosition,
+                    regionFrames);
+                const auto first = static_cast<std::size_t>(source);
+                const auto second = (first + 1) % static_cast<std::size_t>(
+                                                      regionFrames);
+                const float fraction = static_cast<float>(source - first);
+                wet = buffer[first] + (buffer[second] - buffer[first]) * fraction;
+                state.directPosition += 1.0;
+                if (state.directPosition >= length)
+                {
+                    state.directPosition -= length;
+                    state.loopEnded = true;
+                    state.playbackWrapped = true;
+                }
+                state.phase = static_cast<float>(state.directPosition / length);
+                state.directLastPhase = state.phase;
+                state.voiceNeedsReset = true;
+            }
+#endif
             else
             {
-                if (state.bungeeNeedsReset)
+                state.directActive = false;
+                if (state.voiceNeedsReset)
                 {
                     voice.Reset(static_cast<double>(state.phase)
                                     * state.currentLength,
                                 parameters.speed,
                                 parameters.pitch);
-                    state.bungeeNeedsReset = false;
-                    state.playbackFadeRemaining = loopPlaybackFadeSamples;
+                    state.voiceNeedsReset = false;
+                    state.playbackFadeRemaining = LoopPlaybackFadeSamples();
                 }
-                BungeeVoice::OutputSample bungeeOutput;
-                bungeePlayback = voice.Pop(
+                PlaybackVoice::OutputSample voiceOutput;
+                voicePlayback = voice.Pop(
                     buffer,
                     RegionFrameCount(state.currentRegionLength),
                     state.currentStart,
                     state.currentLength,
                     parameters.speed,
                     parameters.pitch,
-                    bungeeOutput);
-                if (bungeePlayback)
+                    voiceOutput);
+                if (voicePlayback)
                 {
                     const double previousPosition =
                         static_cast<double>(state.phase) * state.currentLength;
                     if ((parameters.speed > 0.0f
-                         && bungeeOutput.position < previousPosition)
+                         && voiceOutput.position < previousPosition)
                         || (parameters.speed < 0.0f
-                            && bungeeOutput.position > previousPosition))
+                            && voiceOutput.position > previousPosition))
                     {
                         state.loopEnded = true;
                         state.playbackWrapped = true;
                     }
                     state.phase = static_cast<float>(
-                        bungeeOutput.position / state.currentLength);
-                    wet = bungeeOutput.sample;
+                        voiceOutput.position / state.currentLength);
+                    wet = voiceOutput.sample;
                 }
             }
-#else
-            if (state.bungeeNeedsReset)
-            {
-                voice.Reset(static_cast<double>(state.phase)
-                                * state.currentLength,
-                            parameters.speed,
-                            parameters.pitch);
-                state.bungeeNeedsReset = false;
-                state.playbackFadeRemaining = loopPlaybackFadeSamples;
-            }
-            BungeeVoice::OutputSample bungeeOutput;
-            bungeePlayback = voice.Pop(
-                buffer,
-                RegionFrameCount(state.currentRegionLength),
-                state.currentStart,
-                state.currentLength,
-                parameters.speed,
-                parameters.pitch,
-                bungeeOutput);
-            if (bungeePlayback)
-            {
-                const double previousPosition =
-                    static_cast<double>(state.phase) * state.currentLength;
-                if ((parameters.speed > 0.0f
-                     && bungeeOutput.position < previousPosition)
-                    || (parameters.speed < 0.0f
-                        && bungeeOutput.position > previousPosition))
-                {
-                    state.loopEnded = true;
-                    state.playbackWrapped = true;
-                }
-                state.phase = static_cast<float>(
-                    bungeeOutput.position / state.currentLength);
-                wet = bungeeOutput.sample;
-            }
-#endif
-#if defined(KARMA_BUNGEE_STREAMING_DIAGNOSTIC)
-            }
-#endif
         }
         if (state.recording || eraseNow || loopMuted)
             state.effects.Cancel();
         if (eraseNow || loopMuted)
-            state.bungeeNeedsReset = true;
+            state.voiceNeedsReset = true;
         if (eraseNow && !wasErasing)
             state.eraseHoldSample = wet;
 
@@ -859,17 +790,17 @@ class StereoLooper
             if (state.windowFadePhase == ChannelState::WindowFadePhase::Out)
                 windowTransitionGain = 1.0f
                     - static_cast<float>(state.windowFadeSamples)
-                        / static_cast<float>(jumpFadeSamples);
+                        / static_cast<float>(JumpFadeSamples());
             else if (state.windowFadePhase == ChannelState::WindowFadePhase::In)
                 windowTransitionGain = static_cast<float>(state.windowFadeSamples)
-                                     / static_cast<float>(jumpFadeSamples);
+                                     / static_cast<float>(JumpFadeSamples());
         }
         float playbackSample = wet;
-        if (bungeePlayback && state.playbackFadeRemaining > 0)
+        if (voicePlayback && state.playbackFadeRemaining > 0)
         {
             const float progress = 1.0f
                 - static_cast<float>(state.playbackFadeRemaining)
-                    / static_cast<float>(loopPlaybackFadeSamples);
+                    / static_cast<float>(LoopPlaybackFadeSamples());
             playbackSample = wet * progress;
             --state.playbackFadeRemaining;
         }
@@ -887,11 +818,25 @@ class StereoLooper
                 const double windowPosition = WrapPosition(
                     state.erasePosition,
                     static_cast<double>(state.currentLength));
-                const auto index = static_cast<std::size_t>(WrapPosition(
-                    static_cast<double>(state.currentStart) + windowPosition,
-                    static_cast<double>(regionFrames)));
-                buffer[index] = 0.0f;
-                MarkDirty(state, index, index + 1);
+                // Clear every sample crossed by the erase head at speeds above 1x.
+                const double span = std::fmin(
+                    std::fabs(static_cast<double>(state.eraseSpeed)),
+                    std::fmin(static_cast<double>(state.currentLength),
+                              static_cast<double>(regionFrames)));
+                const std::size_t count = static_cast<std::size_t>(
+                    std::fmax(1.0, std::ceil(span)));
+                const double direction = state.eraseSpeed < 0.0f ? -1.0 : 1.0;
+                for (std::size_t offset = 0; offset < count; ++offset)
+                {
+                    const double position = WrapPosition(
+                        windowPosition + direction * static_cast<double>(offset),
+                        static_cast<double>(state.currentLength));
+                    const auto index = static_cast<std::size_t>(WrapPosition(
+                        static_cast<double>(state.currentStart) + position,
+                        static_cast<double>(regionFrames)));
+                    buffer[index] = 0.0f;
+                    MarkDirty(state, index, index + 1);
+                }
                 AdvanceErase(state, state.eraseSpeed);
             }
             else if (state.recording)
@@ -902,12 +847,15 @@ class StereoLooper
                     static_cast<double>(state.currentStart) + state.writePosition,
                     static_cast<double>(regionFrames));
                 const auto index = static_cast<std::size_t>(position);
-                // Recording taps only the input bus. The old loop remains an
-                // independent monitor return and never gets printed here.
-                const float writeSample = useInputLoopLevels
-                                        ? input * inputGain
-                                        : input;
-                buffer[index] = writeSample;
+                const float writeSample = parameters.recordLevel >= 0.0f
+                                        ? input * Clamp(parameters.recordLevel)
+                                        : useInputLoopLevels ? input * inputGain
+                                                             : input;
+                const float retained = parameters.recordLevel >= 0.0f
+                                     && !state.recordingFromStart
+                                     ? buffer[index] * Clamp(parameters.soundOnSound)
+                                     : 0.0f;
+                buffer[index] = writeSample + retained;
                 MarkDirty(state, index, index + 1);
                 const double next = state.writePosition + 1.0;
                 const double loopLength =
@@ -918,25 +866,21 @@ class StereoLooper
                     state.loopEnded = true;
                 }
                 state.writePosition = WrapPosition(next, loopLength);
-#if defined(KARMA_BUNGEE_BYPASS) \
-    || defined(KARMA_BUNGEE_DIRECT_MONITOR_DURING_RECORDING) \
-    || defined(KARMA_BUNGEE_ASYNC_DIAGNOSTIC)
                 state.phase = static_cast<float>(state.writePosition
                                                  / loopLength);
-#endif
             }
-#if defined(KARMA_BUNGEE_BYPASS)
-            else
-                AdvancePlayback(state, parameters.speed);
-#endif
         }
 
         if (state.recording)
         {
             state.erased = false;
+            // While recording, the input is heard at the record level that is
+            // being written rather than at the monitor level.
+            const float heardInput = parameters.recordLevel >= 0.0f
+                                   ? input * Clamp(parameters.recordLevel)
+                                   : input * inputGain;
             return useInputLoopLevels
-                 ? (input * inputGain + wet * loopGain)
-                       * inputLoopOutputGain
+                 ? (heardInput + wet * loopGain) * inputLoopOutputGain
                  : input;
         }
         state.erased = eraseNow;
@@ -946,14 +890,14 @@ class StereoLooper
             && state.windowFadePhase != ChannelState::WindowFadePhase::Idle)
         {
             ++state.windowFadeSamples;
-            if (state.windowFadeSamples >= jumpFadeSamples)
+            if (state.windowFadeSamples >= JumpFadeSamples())
             {
                 if (state.windowFadePhase == ChannelState::WindowFadePhase::Out)
                 {
                     state.currentStart = targetStart;
                     state.currentLength = targetLength;
                     state.currentRegionLength = targetRegionLength;
-                    state.bungeeNeedsReset = true;
+                    state.voiceNeedsReset = true;
                     state.windowFadePhase = ChannelState::WindowFadePhase::In;
                     state.windowFadeSamples = 0;
                 }
@@ -1094,7 +1038,7 @@ class StereoLooper
     bool erasing_ = false;
     bool clearing_ = false;
     bool clearCompleted_ = false;
-    BungeeVoice voices_[2];
+    PlaybackVoice voices_[2];
 };
 }
 }
