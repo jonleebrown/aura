@@ -359,6 +359,10 @@ write cursor; a sample-unit cursor fixed the issue, confirmed on hardware.
 Reflect/Atmosphere operate only on loop playback. Full 40-second capacity and
 seam behavior remain unverified.
 
+## Current Best build command
+
+NATIVE_TRANSIENT_RESET=1 NATIVE_TRANSIENT_ADAPTIVE=1 NATIVE_MAX_FFT=2048 CPU_LOAD_DIAGNOSTIC=1 BUILD_DIR=build-native-v8-fft2048 ./scripts/flash-aurora-dfu.sh | build-aurora.sh
+
 ## VST test build
 
 The JUCE VST3 currently provides stereo pass-through and an Aurora-style
