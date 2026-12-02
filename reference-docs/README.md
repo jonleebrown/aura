@@ -5,6 +5,11 @@ its firmware and development stack, and the desktop plugin environment. For
 now, these are links to their upstream sources; no external documentation has
 been copied into this repository.
 
+## Project configuration
+
+- [granular-config.json](granular-config.json) — default USB configuration for
+  the optional granular firmware; see the project README for setting details.
+
 ## Aurora hardware and firmware
 
 - [Aurora product page](https://www.qubitelectronix.com/shop/p/aurora) —

@@ -1,0 +1,467 @@
+ARM GAS  /var/folders/5k/4f4bd4s53799x6g80pw__chw0000gn/T//ccLiysm2.s 			page 1
+
+
+   1              		.cpu cortex-m7
+   2              		.arch armv7e-m
+   3              		.fpu fpv5-d16
+   4              		.eabi_attribute 28, 1
+   5              		.eabi_attribute 20, 1
+   6              		.eabi_attribute 21, 1
+   7              		.eabi_attribute 23, 3
+   8              		.eabi_attribute 24, 1
+   9              		.eabi_attribute 25, 1
+  10              		.eabi_attribute 26, 1
+  11              		.eabi_attribute 30, 2
+  12              		.eabi_attribute 34, 1
+  13              		.eabi_attribute 18, 4
+  14              		.file	"CmsisFft.c"
+  15              		.text
+  16              	.Ltext0:
+  17              		.cfi_sections	.debug_frame
+  18              		.section	.text.aurora_cmsis_fft_create,"ax",%progbits
+  19              		.align	1
+  20              		.p2align 2,,3
+  21              		.global	aurora_cmsis_fft_create
+  22              		.syntax unified
+  23              		.thumb
+  24              		.thumb_func
+  26              	aurora_cmsis_fft_create:
+  27              	.LVL0:
+  28              	.LFB353:
+  29              		.file 1 "../shared/src/CmsisFft.c"
+   1:../shared/src/CmsisFft.c **** #include "aurora/dsp/CmsisFft.h"
+   2:../shared/src/CmsisFft.c **** #include "arm_math.h"
+   3:../shared/src/CmsisFft.c **** #include "arm_common_tables.h"
+   4:../shared/src/CmsisFft.c **** #include <stdlib.h>
+   5:../shared/src/CmsisFft.c **** 
+   6:../shared/src/CmsisFft.c **** void *aurora_cmsis_fft_create(int length)
+   7:../shared/src/CmsisFft.c **** {
+  30              		.loc 1 7 1 view -0
+  31              		.cfi_startproc
+  32              		@ args = 0, pretend = 0, frame = 0
+  33              		@ frame_needed = 0, uses_anonymous_args = 0
+   8:../shared/src/CmsisFft.c **** 	arm_rfft_fast_instance_f32 *instance = calloc(1, sizeof(*instance));
+  34              		.loc 1 8 2 view .LVU1
+   7:../shared/src/CmsisFft.c **** 	arm_rfft_fast_instance_f32 *instance = calloc(1, sizeof(*instance));
+  35              		.loc 1 7 1 is_stmt 0 view .LVU2
+  36 0000 10B5     		push	{r4, lr}
+  37              		.cfi_def_cfa_offset 8
+  38              		.cfi_offset 4, -8
+  39              		.cfi_offset 14, -4
+  40              		.loc 1 8 41 view .LVU3
+  41 0002 1821     		movs	r1, #24
+   7:../shared/src/CmsisFft.c **** 	arm_rfft_fast_instance_f32 *instance = calloc(1, sizeof(*instance));
+  42              		.loc 1 7 1 view .LVU4
+  43 0004 0446     		mov	r4, r0
+  44              		.loc 1 8 41 view .LVU5
+  45 0006 0120     		movs	r0, #1
+  46              	.LVL1:
+  47              		.loc 1 8 41 view .LVU6
+  48 0008 FFF7FEFF 		bl	calloc
+ARM GAS  /var/folders/5k/4f4bd4s53799x6g80pw__chw0000gn/T//ccLiysm2.s 			page 2
+
+
+  49              	.LVL2:
+   9:../shared/src/CmsisFft.c **** 	if (!instance)
+  50              		.loc 1 9 2 is_stmt 1 view .LVU7
+  51              		.loc 1 9 5 is_stmt 0 view .LVU8
+  52 000c C8B1     		cbz	r0, .L1
+  10:../shared/src/CmsisFft.c **** 		return NULL;
+  11:../shared/src/CmsisFft.c **** 	instance->fftLenRFFT = length;
+  53              		.loc 1 11 2 is_stmt 1 view .LVU9
+  12:../shared/src/CmsisFft.c **** 	instance->Sint.fftLen = length / 2;
+  54              		.loc 1 12 33 is_stmt 0 view .LVU10
+  55 000e 002C     		cmp	r4, #0
+  56 0010 2346     		mov	r3, r4
+  11:../shared/src/CmsisFft.c **** 	instance->Sint.fftLen = length / 2;
+  57              		.loc 1 11 23 view .LVU11
+  58 0012 0482     		strh	r4, [r0, #16]	@ movhi
+  59              		.loc 1 12 2 is_stmt 1 view .LVU12
+  60              		.loc 1 12 33 is_stmt 0 view .LVU13
+  61 0014 B8BF     		it	lt
+  62 0016 631C     		addlt	r3, r4, #1
+  13:../shared/src/CmsisFft.c **** 	switch (length)
+  63              		.loc 1 13 2 view .LVU14
+  64 0018 B4F5007F 		cmp	r4, #512
+  12:../shared/src/CmsisFft.c **** 	instance->Sint.fftLen = length / 2;
+  65              		.loc 1 12 33 view .LVU15
+  66 001c 4FEA6303 		asr	r3, r3, #1
+  12:../shared/src/CmsisFft.c **** 	instance->Sint.fftLen = length / 2;
+  67              		.loc 1 12 24 view .LVU16
+  68 0020 0380     		strh	r3, [r0]	@ movhi
+  69              		.loc 1 13 2 is_stmt 1 view .LVU17
+  70 0022 39D0     		beq	.L4
+  71 0024 1BDC     		bgt	.L5
+  72 0026 802C     		cmp	r4, #128
+  73 0028 40D0     		beq	.L6
+  74 002a 0BDD     		ble	.L20
+  75 002c B4F5807F 		cmp	r4, #256
+  76 0030 45D1     		bne	.L10
+  14:../shared/src/CmsisFft.c **** 	{
+  15:../shared/src/CmsisFft.c **** #define AURORA_FFT_SIZE(N, HALF) \
+  16:../shared/src/CmsisFft.c **** 	case N: \
+  17:../shared/src/CmsisFft.c **** 		instance->Sint.bitRevLength = ARMBITREVINDEXTABLE_##HALF##_TABLE_LENGTH; \
+  18:../shared/src/CmsisFft.c **** 		instance->Sint.pBitRevTable = armBitRevIndexTable##HALF; \
+  19:../shared/src/CmsisFft.c **** 		instance->Sint.pTwiddle = twiddleCoef_##HALF; \
+  20:../shared/src/CmsisFft.c **** 		instance->pTwiddleRFFT = (float *)twiddleCoef_rfft_##N; \
+  21:../shared/src/CmsisFft.c **** 		break
+  22:../shared/src/CmsisFft.c **** 		AURORA_FFT_SIZE(32, 16);
+  23:../shared/src/CmsisFft.c **** 		AURORA_FFT_SIZE(64, 32);
+  24:../shared/src/CmsisFft.c **** 		AURORA_FFT_SIZE(128, 64);
+  25:../shared/src/CmsisFft.c **** 		AURORA_FFT_SIZE(256, 128);
+  77              		.loc 1 25 3 view .LVU18
+  78 0032 D024     		movs	r4, #208
+  79              	.LVL3:
+  80              		.loc 1 25 3 is_stmt 0 view .LVU19
+  81 0034 2D49     		ldr	r1, .L22
+  82 0036 2E4A     		ldr	r2, .L22+4
+  83 0038 2E4B     		ldr	r3, .L22+8
+  84 003a 8481     		strh	r4, [r0, #12]	@ movhi
+  85              		.loc 1 25 3 is_stmt 1 view .LVU20
+ARM GAS  /var/folders/5k/4f4bd4s53799x6g80pw__chw0000gn/T//ccLiysm2.s 			page 3
+
+
+  86 003c 4361     		str	r3, [r0, #20]
+  87 003e C0E90121 		strd	r2, r1, [r0, #4]
+  88              		.loc 1 25 3 view .LVU21
+  89              		.loc 1 25 3 view .LVU22
+  90              	.L1:
+  26:../shared/src/CmsisFft.c **** 		AURORA_FFT_SIZE(512, 256);
+  27:../shared/src/CmsisFft.c **** 		AURORA_FFT_SIZE(1024, 512);
+  28:../shared/src/CmsisFft.c **** 		AURORA_FFT_SIZE(2048, 1024);
+  29:../shared/src/CmsisFft.c **** 		AURORA_FFT_SIZE(4096, 2048);
+  30:../shared/src/CmsisFft.c **** #undef AURORA_FFT_SIZE
+  31:../shared/src/CmsisFft.c **** 	default:
+  32:../shared/src/CmsisFft.c **** 		free(instance);
+  33:../shared/src/CmsisFft.c **** 		return NULL;
+  34:../shared/src/CmsisFft.c **** 	}
+  35:../shared/src/CmsisFft.c **** 	return instance;
+  36:../shared/src/CmsisFft.c **** }
+  91              		.loc 1 36 1 is_stmt 0 view .LVU23
+  92 0042 10BD     		pop	{r4, pc}
+  93              	.LVL4:
+  94              	.L20:
+  13:../shared/src/CmsisFft.c **** 	{
+  95              		.loc 1 13 2 view .LVU24
+  96 0044 202C     		cmp	r4, #32
+  97 0046 3ED0     		beq	.L8
+  98 0048 402C     		cmp	r4, #64
+  99 004a 38D1     		bne	.L10
+  23:../shared/src/CmsisFft.c **** 		AURORA_FFT_SIZE(128, 64);
+ 100              		.loc 1 23 3 is_stmt 1 view .LVU25
+ 101 004c 3024     		movs	r4, #48
+ 102              	.LVL5:
+  23:../shared/src/CmsisFft.c **** 		AURORA_FFT_SIZE(128, 64);
+ 103              		.loc 1 23 3 is_stmt 0 view .LVU26
+ 104 004e 2A49     		ldr	r1, .L22+12
+ 105 0050 2A4A     		ldr	r2, .L22+16
+ 106 0052 2B4B     		ldr	r3, .L22+20
+ 107 0054 8481     		strh	r4, [r0, #12]	@ movhi
+  23:../shared/src/CmsisFft.c **** 		AURORA_FFT_SIZE(128, 64);
+ 108              		.loc 1 23 3 is_stmt 1 view .LVU27
+ 109 0056 4361     		str	r3, [r0, #20]
+ 110 0058 C0E90121 		strd	r2, r1, [r0, #4]
+  23:../shared/src/CmsisFft.c **** 		AURORA_FFT_SIZE(128, 64);
+ 111              		.loc 1 23 3 view .LVU28
+  23:../shared/src/CmsisFft.c **** 		AURORA_FFT_SIZE(128, 64);
+ 112              		.loc 1 23 3 view .LVU29
+ 113              		.loc 1 36 1 is_stmt 0 view .LVU30
+ 114 005c 10BD     		pop	{r4, pc}
+ 115              	.LVL6:
+ 116              	.L5:
+  13:../shared/src/CmsisFft.c **** 	{
+ 117              		.loc 1 13 2 view .LVU31
+ 118 005e B4F5006F 		cmp	r4, #2048
+ 119 0062 39D0     		beq	.L12
+ 120 0064 B4F5805F 		cmp	r4, #4096
+ 121 0068 09D1     		bne	.L21
+  29:../shared/src/CmsisFft.c **** #undef AURORA_FFT_SIZE
+ 122              		.loc 1 29 3 is_stmt 1 view .LVU32
+ 123 006a 4FF46E64 		mov	r4, #3808
+ARM GAS  /var/folders/5k/4f4bd4s53799x6g80pw__chw0000gn/T//ccLiysm2.s 			page 4
+
+
+ 124              	.LVL7:
+  29:../shared/src/CmsisFft.c **** #undef AURORA_FFT_SIZE
+ 125              		.loc 1 29 3 is_stmt 0 view .LVU33
+ 126 006e 2549     		ldr	r1, .L22+24
+ 127 0070 254A     		ldr	r2, .L22+28
+ 128 0072 264B     		ldr	r3, .L22+32
+ 129 0074 8481     		strh	r4, [r0, #12]	@ movhi
+  29:../shared/src/CmsisFft.c **** #undef AURORA_FFT_SIZE
+ 130              		.loc 1 29 3 is_stmt 1 view .LVU34
+ 131 0076 4361     		str	r3, [r0, #20]
+ 132 0078 C0E90121 		strd	r2, r1, [r0, #4]
+  29:../shared/src/CmsisFft.c **** #undef AURORA_FFT_SIZE
+ 133              		.loc 1 29 3 view .LVU35
+  29:../shared/src/CmsisFft.c **** #undef AURORA_FFT_SIZE
+ 134              		.loc 1 29 3 view .LVU36
+ 135              		.loc 1 36 1 is_stmt 0 view .LVU37
+ 136 007c 10BD     		pop	{r4, pc}
+ 137              	.LVL8:
+ 138              	.L21:
+  13:../shared/src/CmsisFft.c **** 	{
+ 139              		.loc 1 13 2 view .LVU38
+ 140 007e B4F5806F 		cmp	r4, #1024
+ 141 0082 1CD1     		bne	.L10
+  27:../shared/src/CmsisFft.c **** 		AURORA_FFT_SIZE(2048, 1024);
+ 142              		.loc 1 27 3 is_stmt 1 view .LVU39
+ 143 0084 4FF4E074 		mov	r4, #448
+ 144              	.LVL9:
+  27:../shared/src/CmsisFft.c **** 		AURORA_FFT_SIZE(2048, 1024);
+ 145              		.loc 1 27 3 is_stmt 0 view .LVU40
+ 146 0088 2149     		ldr	r1, .L22+36
+ 147 008a 224A     		ldr	r2, .L22+40
+ 148 008c 224B     		ldr	r3, .L22+44
+ 149 008e 8481     		strh	r4, [r0, #12]	@ movhi
+  27:../shared/src/CmsisFft.c **** 		AURORA_FFT_SIZE(2048, 1024);
+ 150              		.loc 1 27 3 is_stmt 1 view .LVU41
+ 151 0090 4361     		str	r3, [r0, #20]
+ 152 0092 C0E90121 		strd	r2, r1, [r0, #4]
+  27:../shared/src/CmsisFft.c **** 		AURORA_FFT_SIZE(2048, 1024);
+ 153              		.loc 1 27 3 view .LVU42
+  27:../shared/src/CmsisFft.c **** 		AURORA_FFT_SIZE(2048, 1024);
+ 154              		.loc 1 27 3 view .LVU43
+ 155              		.loc 1 36 1 is_stmt 0 view .LVU44
+ 156 0096 10BD     		pop	{r4, pc}
+ 157              	.LVL10:
+ 158              	.L4:
+  26:../shared/src/CmsisFft.c **** 		AURORA_FFT_SIZE(1024, 512);
+ 159              		.loc 1 26 3 is_stmt 1 view .LVU45
+ 160 0098 4FF4DC74 		mov	r4, #440
+ 161              	.LVL11:
+  26:../shared/src/CmsisFft.c **** 		AURORA_FFT_SIZE(1024, 512);
+ 162              		.loc 1 26 3 is_stmt 0 view .LVU46
+ 163 009c 1F49     		ldr	r1, .L22+48
+ 164 009e 204A     		ldr	r2, .L22+52
+ 165 00a0 204B     		ldr	r3, .L22+56
+ 166 00a2 8481     		strh	r4, [r0, #12]	@ movhi
+  26:../shared/src/CmsisFft.c **** 		AURORA_FFT_SIZE(1024, 512);
+ 167              		.loc 1 26 3 is_stmt 1 view .LVU47
+ARM GAS  /var/folders/5k/4f4bd4s53799x6g80pw__chw0000gn/T//ccLiysm2.s 			page 5
+
+
+ 168 00a4 4361     		str	r3, [r0, #20]
+ 169 00a6 C0E90121 		strd	r2, r1, [r0, #4]
+  26:../shared/src/CmsisFft.c **** 		AURORA_FFT_SIZE(1024, 512);
+ 170              		.loc 1 26 3 view .LVU48
+  26:../shared/src/CmsisFft.c **** 		AURORA_FFT_SIZE(1024, 512);
+ 171              		.loc 1 26 3 view .LVU49
+ 172              		.loc 1 36 1 is_stmt 0 view .LVU50
+ 173 00aa 10BD     		pop	{r4, pc}
+ 174              	.LVL12:
+ 175              	.L6:
+  24:../shared/src/CmsisFft.c **** 		AURORA_FFT_SIZE(256, 128);
+ 176              		.loc 1 24 3 is_stmt 1 view .LVU51
+ 177 00ac 3824     		movs	r4, #56
+ 178              	.LVL13:
+  24:../shared/src/CmsisFft.c **** 		AURORA_FFT_SIZE(256, 128);
+ 179              		.loc 1 24 3 is_stmt 0 view .LVU52
+ 180 00ae 1E49     		ldr	r1, .L22+60
+ 181 00b0 1E4A     		ldr	r2, .L22+64
+ 182 00b2 1F4B     		ldr	r3, .L22+68
+ 183 00b4 8481     		strh	r4, [r0, #12]	@ movhi
+  24:../shared/src/CmsisFft.c **** 		AURORA_FFT_SIZE(256, 128);
+ 184              		.loc 1 24 3 is_stmt 1 view .LVU53
+ 185 00b6 4361     		str	r3, [r0, #20]
+ 186 00b8 C0E90121 		strd	r2, r1, [r0, #4]
+  24:../shared/src/CmsisFft.c **** 		AURORA_FFT_SIZE(256, 128);
+ 187              		.loc 1 24 3 view .LVU54
+  24:../shared/src/CmsisFft.c **** 		AURORA_FFT_SIZE(256, 128);
+ 188              		.loc 1 24 3 view .LVU55
+ 189              		.loc 1 36 1 is_stmt 0 view .LVU56
+ 190 00bc 10BD     		pop	{r4, pc}
+ 191              	.LVL14:
+ 192              	.L10:
+  32:../shared/src/CmsisFft.c **** 		return NULL;
+ 193              		.loc 1 32 3 is_stmt 1 view .LVU57
+ 194 00be FFF7FEFF 		bl	free
+ 195              	.LVL15:
+  33:../shared/src/CmsisFft.c **** 	}
+ 196              		.loc 1 33 3 view .LVU58
+  33:../shared/src/CmsisFft.c **** 	}
+ 197              		.loc 1 33 10 is_stmt 0 view .LVU59
+ 198 00c2 0020     		movs	r0, #0
+ 199              		.loc 1 36 1 view .LVU60
+ 200 00c4 10BD     		pop	{r4, pc}
+ 201              	.LVL16:
+ 202              	.L8:
+  22:../shared/src/CmsisFft.c **** 		AURORA_FFT_SIZE(64, 32);
+ 203              		.loc 1 22 3 is_stmt 1 view .LVU61
+ 204 00c6 1424     		movs	r4, #20
+ 205              	.LVL17:
+  22:../shared/src/CmsisFft.c **** 		AURORA_FFT_SIZE(64, 32);
+ 206              		.loc 1 22 3 is_stmt 0 view .LVU62
+ 207 00c8 1A49     		ldr	r1, .L22+72
+ 208 00ca 1B4A     		ldr	r2, .L22+76
+ 209 00cc 1B4B     		ldr	r3, .L22+80
+ 210 00ce 8481     		strh	r4, [r0, #12]	@ movhi
+  22:../shared/src/CmsisFft.c **** 		AURORA_FFT_SIZE(64, 32);
+ 211              		.loc 1 22 3 is_stmt 1 view .LVU63
+ARM GAS  /var/folders/5k/4f4bd4s53799x6g80pw__chw0000gn/T//ccLiysm2.s 			page 6
+
+
+ 212 00d0 4361     		str	r3, [r0, #20]
+ 213 00d2 C0E90121 		strd	r2, r1, [r0, #4]
+  22:../shared/src/CmsisFft.c **** 		AURORA_FFT_SIZE(64, 32);
+ 214              		.loc 1 22 3 view .LVU64
+  22:../shared/src/CmsisFft.c **** 		AURORA_FFT_SIZE(64, 32);
+ 215              		.loc 1 22 3 view .LVU65
+ 216              		.loc 1 36 1 is_stmt 0 view .LVU66
+ 217 00d6 10BD     		pop	{r4, pc}
+ 218              	.LVL18:
+ 219              	.L12:
+  28:../shared/src/CmsisFft.c **** 		AURORA_FFT_SIZE(4096, 2048);
+ 220              		.loc 1 28 3 is_stmt 1 view .LVU67
+ 221 00d8 4FF4E164 		mov	r4, #1800
+ 222              	.LVL19:
+  28:../shared/src/CmsisFft.c **** 		AURORA_FFT_SIZE(4096, 2048);
+ 223              		.loc 1 28 3 is_stmt 0 view .LVU68
+ 224 00dc 1849     		ldr	r1, .L22+84
+ 225 00de 194A     		ldr	r2, .L22+88
+ 226 00e0 194B     		ldr	r3, .L22+92
+ 227 00e2 8481     		strh	r4, [r0, #12]	@ movhi
+  28:../shared/src/CmsisFft.c **** 		AURORA_FFT_SIZE(4096, 2048);
+ 228              		.loc 1 28 3 is_stmt 1 view .LVU69
+ 229 00e4 4361     		str	r3, [r0, #20]
+ 230 00e6 C0E90121 		strd	r2, r1, [r0, #4]
+  28:../shared/src/CmsisFft.c **** 		AURORA_FFT_SIZE(4096, 2048);
+ 231              		.loc 1 28 3 view .LVU70
+  28:../shared/src/CmsisFft.c **** 		AURORA_FFT_SIZE(4096, 2048);
+ 232              		.loc 1 28 3 view .LVU71
+ 233              		.loc 1 36 1 is_stmt 0 view .LVU72
+ 234 00ea 10BD     		pop	{r4, pc}
+ 235              	.L23:
+ 236              		.align	2
+ 237              	.L22:
+ 238 00ec 00000000 		.word	armBitRevIndexTable128
+ 239 00f0 00000000 		.word	twiddleCoef_128
+ 240 00f4 00000000 		.word	twiddleCoef_rfft_256
+ 241 00f8 00000000 		.word	armBitRevIndexTable32
+ 242 00fc 00000000 		.word	twiddleCoef_32
+ 243 0100 00000000 		.word	twiddleCoef_rfft_64
+ 244 0104 00000000 		.word	armBitRevIndexTable2048
+ 245 0108 00000000 		.word	twiddleCoef_2048
+ 246 010c 00000000 		.word	twiddleCoef_rfft_4096
+ 247 0110 00000000 		.word	armBitRevIndexTable512
+ 248 0114 00000000 		.word	twiddleCoef_512
+ 249 0118 00000000 		.word	twiddleCoef_rfft_1024
+ 250 011c 00000000 		.word	armBitRevIndexTable256
+ 251 0120 00000000 		.word	twiddleCoef_256
+ 252 0124 00000000 		.word	twiddleCoef_rfft_512
+ 253 0128 00000000 		.word	armBitRevIndexTable64
+ 254 012c 00000000 		.word	twiddleCoef_64
+ 255 0130 00000000 		.word	twiddleCoef_rfft_128
+ 256 0134 00000000 		.word	armBitRevIndexTable16
+ 257 0138 00000000 		.word	twiddleCoef_16
+ 258 013c 00000000 		.word	twiddleCoef_rfft_32
+ 259 0140 00000000 		.word	armBitRevIndexTable1024
+ 260 0144 00000000 		.word	twiddleCoef_1024
+ 261 0148 00000000 		.word	twiddleCoef_rfft_2048
+ARM GAS  /var/folders/5k/4f4bd4s53799x6g80pw__chw0000gn/T//ccLiysm2.s 			page 7
+
+
+ 262              		.cfi_endproc
+ 263              	.LFE353:
+ 265              		.section	.text.aurora_cmsis_fft_destroy,"ax",%progbits
+ 266              		.align	1
+ 267              		.p2align 2,,3
+ 268              		.global	aurora_cmsis_fft_destroy
+ 269              		.syntax unified
+ 270              		.thumb
+ 271              		.thumb_func
+ 273              	aurora_cmsis_fft_destroy:
+ 274              	.LVL20:
+ 275              	.LFB354:
+  37:../shared/src/CmsisFft.c **** 
+  38:../shared/src/CmsisFft.c **** void aurora_cmsis_fft_destroy(void *instance) { free(instance); }
+ 276              		.loc 1 38 47 is_stmt 1 view -0
+ 277              		.cfi_startproc
+ 278              		@ args = 0, pretend = 0, frame = 0
+ 279              		@ frame_needed = 0, uses_anonymous_args = 0
+ 280              		@ link register save eliminated.
+ 281              		.loc 1 38 49 view .LVU74
+ 282 0000 FFF7FEBF 		b	free
+ 283              	.LVL21:
+ 284              		.loc 1 38 49 is_stmt 0 view .LVU75
+ 285              		.cfi_endproc
+ 286              	.LFE354:
+ 288              		.section	.text.aurora_cmsis_fft_run,"ax",%progbits
+ 289              		.align	1
+ 290              		.p2align 2,,3
+ 291              		.global	aurora_cmsis_fft_run
+ 292              		.syntax unified
+ 293              		.thumb
+ 294              		.thumb_func
+ 296              	aurora_cmsis_fft_run:
+ 297              	.LVL22:
+ 298              	.LFB355:
+  39:../shared/src/CmsisFft.c **** 
+  40:../shared/src/CmsisFft.c **** void aurora_cmsis_fft_run(void *instance, float *input, float *output, int inverse)
+  41:../shared/src/CmsisFft.c **** {
+ 299              		.loc 1 41 1 is_stmt 1 view -0
+ 300              		.cfi_startproc
+ 301              		@ args = 0, pretend = 0, frame = 0
+ 302              		@ frame_needed = 0, uses_anonymous_args = 0
+ 303              		@ link register save eliminated.
+  42:../shared/src/CmsisFft.c **** 	arm_rfft_fast_f32(instance, input, output, inverse);
+ 304              		.loc 1 42 2 view .LVU77
+ 305 0000 DBB2     		uxtb	r3, r3
+ 306              	.LVL23:
+ 307              		.loc 1 42 2 is_stmt 0 view .LVU78
+ 308 0002 FFF7FEBF 		b	arm_rfft_fast_f32
+ 309              	.LVL24:
+ 310              		.loc 1 42 2 view .LVU79
+ 311              		.cfi_endproc
+ 312              	.LFE355:
+ 314 0006 00BF     		.text
+ 315              	.Letext0:
+ 316              		.file 2 "/Library/DaisyToolchain/0.1.2/arm/arm-none-eabi/include/machine/_default_types.h"
+ 317              		.file 3 "/Library/DaisyToolchain/0.1.2/arm/arm-none-eabi/include/sys/_stdint.h"
+ARM GAS  /var/folders/5k/4f4bd4s53799x6g80pw__chw0000gn/T//ccLiysm2.s 			page 8
+
+
+ 318              		.file 4 "/Users/jonathanbrown/Documents/dev/aura/lib/Aurora-SDK/libs/libDaisy//Drivers/CMSIS/DSP/I
+ 319              		.file 5 "/Users/jonathanbrown/Documents/dev/aura/lib/Aurora-SDK/libs/libDaisy//Drivers/CMSIS/DSP/I
+ 320              		.file 6 "/Library/DaisyToolchain/0.1.2/arm/arm-none-eabi/include/stdlib.h"
+ARM GAS  /var/folders/5k/4f4bd4s53799x6g80pw__chw0000gn/T//ccLiysm2.s 			page 9
+
+
+DEFINED SYMBOLS
+                            *ABS*:0000000000000000 CmsisFft.c
+/var/folders/5k/4f4bd4s53799x6g80pw__chw0000gn/T//ccLiysm2.s:19     .text.aurora_cmsis_fft_create:0000000000000000 $t
+/var/folders/5k/4f4bd4s53799x6g80pw__chw0000gn/T//ccLiysm2.s:26     .text.aurora_cmsis_fft_create:0000000000000000 aurora_cmsis_fft_create
+/var/folders/5k/4f4bd4s53799x6g80pw__chw0000gn/T//ccLiysm2.s:238    .text.aurora_cmsis_fft_create:00000000000000ec $d
+/var/folders/5k/4f4bd4s53799x6g80pw__chw0000gn/T//ccLiysm2.s:266    .text.aurora_cmsis_fft_destroy:0000000000000000 $t
+/var/folders/5k/4f4bd4s53799x6g80pw__chw0000gn/T//ccLiysm2.s:273    .text.aurora_cmsis_fft_destroy:0000000000000000 aurora_cmsis_fft_destroy
+/var/folders/5k/4f4bd4s53799x6g80pw__chw0000gn/T//ccLiysm2.s:289    .text.aurora_cmsis_fft_run:0000000000000000 $t
+/var/folders/5k/4f4bd4s53799x6g80pw__chw0000gn/T//ccLiysm2.s:296    .text.aurora_cmsis_fft_run:0000000000000000 aurora_cmsis_fft_run
+
+UNDEFINED SYMBOLS
+calloc
+free
+armBitRevIndexTable128
+twiddleCoef_128
+twiddleCoef_rfft_256
+armBitRevIndexTable32
+twiddleCoef_32
+twiddleCoef_rfft_64
+armBitRevIndexTable2048
+twiddleCoef_2048
+twiddleCoef_rfft_4096
+armBitRevIndexTable512
+twiddleCoef_512
+twiddleCoef_rfft_1024
+armBitRevIndexTable256
+twiddleCoef_256
+twiddleCoef_rfft_512
+armBitRevIndexTable64
+twiddleCoef_64
+twiddleCoef_rfft_128
+armBitRevIndexTable16
+twiddleCoef_16
+twiddleCoef_rfft_32
+armBitRevIndexTable1024
+twiddleCoef_1024
+twiddleCoef_rfft_2048
+arm_rfft_fast_f32

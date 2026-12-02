@@ -29,7 +29,7 @@ class StereoLooper
         float pitchRatio = 1.0f;
         float mix = 0.0f;
         float inputMonitorLevel = 1.0f;
-        float inputRecordLevel = 0.75f;
+        float inputRecordLevel = 0.8f;
         float loopLevel = 1.0f;
         float pan = 0.0f;
         bool record = false;
@@ -86,10 +86,18 @@ class StereoLooper
         return true;
     }
 
-    bool InitializeGranular(uint32_t sampleRate)
+    bool InitializeGranular(uint32_t sampleRate,
+                            const GranularConfig& config = GranularConfig{})
     {
-        return granularVoices_[0].Initialize(sampleRate)
-            && granularVoices_[1].Initialize(sampleRate);
+        const bool initialized = granularVoices_[0].Initialize(sampleRate, config)
+                              && granularVoices_[1].Initialize(sampleRate, config);
+        if (initialized)
+        {
+            granularVoices_[1].SetPositionSeed(0x9E3779B9u);
+            granularVoices_[1].SetSpreadSeeds(0xD1B54A35u, 0x94D049BBu);
+            granularVoices_[1].SetVolumeSeed(0x68E31DA4u);
+        }
+        return initialized;
     }
 
     void SetGranularEnabled(bool enabled)
@@ -100,6 +108,40 @@ class StereoLooper
             granularVoices_[0].Reset();
             granularVoices_[1].Reset();
         }
+    }
+
+    void SetGranularDuration(std::size_t channel, float durationMs,
+                             float variationPercent)
+    {
+        granularVoices_[channel].SetDuration(durationMs, variationPercent);
+    }
+
+    void SetGranularPositionOptions(std::size_t channel, float spreadMs,
+                                    float alignmentMs)
+    {
+        granularVoices_[channel].SetPositionOptions(spreadMs, alignmentMs);
+    }
+
+    void SetGranularOverlapAndInterpolation(std::size_t channel, float overlap,
+                                             int interpolation)
+    {
+        granularVoices_[channel].SetOverlapAndInterpolation(overlap, interpolation);
+    }
+
+    void SetGranularPitchAndStereoSpread(std::size_t channel, float semitones,
+                                         float percent)
+    {
+        granularVoices_[channel].SetPitchAndStereoSpread(semitones, percent);
+    }
+
+    void SetGranularVolumeAndWindow(std::size_t channel, float percent, int windowShape)
+    {
+        granularVoices_[channel].SetVolumeAndWindow(percent, windowShape);
+    }
+
+    void SetGranularFrequencyRange(std::size_t channel, float minimumHz, float maximumHz)
+    {
+        granularVoices_[channel].SetFrequencyRange(minimumHz, maximumHz);
     }
 
     void Clear()
@@ -256,6 +298,8 @@ class StereoLooper
         const float rightRightGain = std::sin(rightPan * halfPi);
         for (std::size_t frame = 0; frame < frameCount; ++frame)
         {
+            float leftOpposite = 0.0f;
+            float rightOpposite = 0.0f;
             const float left = ProcessChannel(channels_[0],
                                               granularEnabled_
                                                   ? &granularVoices_[0]
@@ -264,7 +308,8 @@ class StereoLooper
                                               inputLeft[frame],
                                               leftParameters,
                                               leftDryGain,
-                                              leftWetGain);
+                                              leftWetGain,
+                                              leftOpposite);
             const float right = ProcessChannel(channels_[1],
                                                granularEnabled_
                                                    ? &granularVoices_[1]
@@ -273,9 +318,12 @@ class StereoLooper
                                                inputRight[frame],
                                                rightParameters,
                                                rightDryGain,
-                                               rightWetGain);
-            outputLeft[frame] = left * leftPanGain + right * rightPanGain;
-            outputRight[frame] = left * leftRightGain + right * rightRightGain;
+                                               rightWetGain,
+                                               rightOpposite);
+            outputLeft[frame] = left * leftPanGain + right * rightPanGain
+                              + leftOpposite * leftRightGain + rightOpposite * rightRightGain;
+            outputRight[frame] = left * leftRightGain + right * rightRightGain
+                               + leftOpposite * leftPanGain + rightOpposite * rightPanGain;
         }
     }
 
@@ -348,6 +396,8 @@ class StereoLooper
         bool dirty = false;
         float eraseGain = 1.0f;
         float eraseHoldSample = 0.0f;
+        float lastGranularOpposite = 0.0f;
+        float eraseHoldOpposite = 0.0f;
         WindowFadePhase windowFadePhase = WindowFadePhase::Idle;
         std::size_t windowFadeSamples = 0;
         std::size_t clearProgress = 0;
@@ -474,7 +524,8 @@ class StereoLooper
                          float input,
                          const ChannelParameters& parameters,
                          float dryGain,
-                         float wetGain)
+                         float wetGain,
+                         float& oppositeOutput)
     {
         const float targetStart = Clamp(parameters.start)
                                 * static_cast<float>(capacity_);
@@ -529,8 +580,8 @@ class StereoLooper
             else
             {
                 const float changeThreshold =
-                    std::fmax(1.0f,
-                             targetRegionLength * jumpWindowChangeThreshold);
+                    granular != nullptr ? 1.0f
+                    : std::fmax(1.0f, targetRegionLength * jumpWindowChangeThreshold);
                 const bool targetChanged =
                     std::fabs(targetStart - state.currentStart) > changeThreshold
                     || std::fabs(targetLength - state.currentLength) > changeThreshold
@@ -555,6 +606,7 @@ class StereoLooper
 
         if (state.clearing)
         {
+            state.lastGranularOpposite = 0.0f;
             state.effects.Cancel();
             state.recording = false;
             state.erased = false;
@@ -617,6 +669,7 @@ class StereoLooper
         erasing_ = erasing_ || eraseNow;
 
         float wet = 0.0f;
+        float wetOpposite = 0.0f;
         float playbackSpeed = parameters.speed;
         if (state.currentLength > 0.0f)
         {
@@ -628,7 +681,8 @@ class StereoLooper
                     state.currentLength,
                     state.phase,
                     parameters.speed,
-                    parameters.pitchRatio);
+                    parameters.pitchRatio,
+                    &wetOpposite);
             else
             {
                 const float slippage = Clamp(parameters.slippage);
@@ -701,6 +755,17 @@ class StereoLooper
         const float wetOutput = eraseNow
                               ? state.eraseHoldSample * state.eraseGain
                               : wet * state.eraseGain * windowTransitionGain;
+        if (granular != nullptr)
+        {
+            if (eraseNow && !wasErasing)
+                state.eraseHoldOpposite = state.lastGranularOpposite;
+            if (!eraseNow)
+                state.lastGranularOpposite = state.recording
+                                           ? 0.0f : wetOpposite * windowTransitionGain;
+            oppositeOutput = (eraseNow ? state.eraseHoldOpposite
+                                       : state.lastGranularOpposite)
+                           * state.eraseGain * ClampGranularGain(parameters.loopLevel);
+        }
 
         if (state.currentLength > 0.0f)
         {
@@ -727,8 +792,7 @@ class StereoLooper
                     static_cast<double>(regionFrames));
                 const auto index = static_cast<std::size_t>(position);
                 buffer[index] = granular != nullptr
-                              ? input * ClampGranularGain(
-                                    parameters.inputRecordLevel)
+                              ? input * Clamp(parameters.inputRecordLevel)
                               : input;
                 MarkDirty(state, index, index + 1);
                 const float speed = state.recordSpeed;
@@ -757,7 +821,7 @@ class StereoLooper
         {
             state.erased = false;
             return granular != nullptr
-                 ? input * ClampGranularGain(parameters.inputMonitorLevel)
+                 ? input * Clamp(parameters.inputRecordLevel)
                  : input;
         }
         state.erased = eraseNow;
@@ -871,11 +935,14 @@ class StereoLooper
         if (requested && !state.clearRequested)
         {
             state.clearRequested = true;
-            state.clearProgress = 0;
-            state.clearing = true;
-            state.recording = false;
-            state.erased = false;
-            clearCompleted_ = false;
+            if (!state.clearing)
+            {
+                state.clearProgress = 0;
+                state.clearing = true;
+                state.recording = false;
+                state.erased = false;
+                clearCompleted_ = false;
+            }
         }
         else if (!requested)
             state.clearRequested = false;

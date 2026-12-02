@@ -57,7 +57,9 @@ controls loop length from 0 to 100% of the current working-loop duration, Blur
 controls playback speed/direction (including a zero-speed deadband), and Mix
 controls a linear dry/wet blend that cannot boost correlated dry and loop
 signals. Mix's first and last 1% of travel snap to exact dry and wet endpoints.
-Time uses a squared curve over the current working-loop duration.
+Time uses a squared curve over the current working-loop duration. In the
+granular build it ranges from 5 ms (or the whole recording if shorter) to the
+full captured length; the direct build ranges from zero to the full length.
 
 ### Granular playback experiment
 
@@ -65,19 +67,197 @@ The optional custom granular build uses the captured loop as its source and
 keeps direct playback as the default recovery path. Its six controls are:
 Warp = Start, Time = Length, Blur = scan Speed, Reflect = grain Pitch, Mix =
 live Input Monitor Level, and Atmosphere = Loop Level. Pitch spans -36 to +36
-semitones. Blur scans from -4x through stopped at noon to +4x. Mix, Shift+Mix
-recording level, and Atmosphere loop level each span 0 to 2x gain. The
-Shift+Mix control-state default remains at 0.75 (about 3 o'clock), mapping to
-1.5x record gain. These boosted levels can overload the output when combined,
-so reduce them if you hear clipping.
+semitones, with an exact unison detent at noon. In continuous mode, Blur scans
+from -4x through stopped at noon to +4x, with an exact +1x detent around 3
+o'clock (80.5–85.5% of control travel). Shift+Blur toggles quantized speed,
+whose range is -2x to +2x. Mix and Atmosphere each span 0 to 2x monitor and
+loop gain; these boosted levels can overload the output when combined.
+
+Shift+Mix sets record level from 0 to 100%, with an initial level of 80%.
+While holding Shift, move Mix through each selected channel's saved record
+level to pick it up before changing it; pressing Shift alone leaves it
+unchanged. During recording, live input is heard at record level instead
+of monitor level. After adjusting record level, move Mix through each saved
+monitor level to pick up that control without a jump. Full clear stops
+playback and cancels any in-progress capture; a new recording starts from
+index zero after clearing finishes.
 Shift+Atmosphere resampling is not implemented in this first pass.
+
+Tap Shift to cycle **LR → L → R → L-opts → R-opts → LR**. On L-opts,
+LED 1 is yellow; on R-opts, LED 4 is red. On either options screen, **Warp**
+sets that channel's grain duration from 15 to 500 ms; **Shift+Warp** sets its
+duration variation from 0 to 100%. **Blur** sets position spread from 0 to
+250 ms; **Shift+Blur** sets grain-start alignment from 0 to 10 ms. **Mix**
+sets overlap continuously from 1 to 3; **Shift+Mix** selects linear
+interpolation in the lower half and cubic in the upper half. The stepped
+interpolation choice has a small deadband around the midpoint to prevent
+rapid switching. **Time** sets pitch spread from 0 to 12 semitones;
+**Shift+Time** sets stereo spread from 0 to 100%. **Reflect** sets grain
+volume spread from 0 to 100%; **Shift+Reflect** selects Hann, triangular, or
+square-root Hann windows in three stepped regions, with hysteresis at their
+boundaries. Each uses pickup: move the control (including CV) through the
+current setting before it
+takes effect. For interpolation pickup, the target is 25% of Mix travel for
+linear and 75% for cubic; move from there into the other half to change it.
+For window-shape pickup, the targets are approximately 17%, 50%, and 83% of
+Reflect travel, respectively. **Atmosphere** sets the grain low-pass maximum
+frequency; **Shift+Atmosphere** sets the high-pass minimum frequency. Both use
+a logarithmic 20 Hz–20 kHz scale. Turn Atmosphere fully clockwise to bypass
+the low-pass, or Shift+Atmosphere fully counter-clockwise to bypass the
+high-pass. Their pickup and adjustments do not change playback loop level.
+Playback continues while editing. Reverse and Freeze,
+including their gates and shifted gestures, do nothing on either options
+screen; if held while leaving, they must be released before operating again.
+Entering L, R, or LR retains each channel's previous playback settings. All
+six controls use per-channel pickup on page entry: move the combined knob/CV
+value through a channel's saved value before it changes that channel. In LR,
+channels pick up independently, so differing values may require a wider sweep.
+LR has no separate Start or Length value: it edits the two channel values,
+not an additional offset. To shorten both loops, select LR and sweep Time
+through both saved positions before turning it down. Pickup also engages when
+approaching within 1% of a saved playback value, helping with knob endpoints
+that cannot quite reach the saved value; entering a page alone does not change
+it. Patched CV is included in pickup and may limit the reachable range.
+After pickup, controls follow the absolute knob/CV position; +1x speed and
+unison pitch are at their normal detents. When a control moves with Shift held,
+its main function also waits for pickup after Shift is released. Pitch spread
+remains active at the unison detent, so set Time on both options pages to zero
+if every grain should play at unison.
 
 The current smoothing experiment uses 60 ms Hann-windowed grains and about
 33 grain launches/sec at 1x. Grain launch rate increases with scan speed to
 preserve overlap, up to about 133 grains/sec at 4x, using a fixed pool of 16
-voices per channel. Output level is compensated as scan speed rises. Spray and
-random panning are deliberately not exposed yet. Start and Length reuse the
+voices per channel. Output level is compensated as scan speed rises.
+Start and Length reuse the
 existing captured-loop window.
+
+The granular build reads an optional `granular-config.json` from the root of
+the USB drive before audio starts. It waits up to 2.5 seconds for the drive,
+then uses defaults if no drive or file is present. The example
+[`reference-docs/granular-config.json`](reference-docs/granular-config.json)
+contains all settings, with example filter cutoffs of 40 and 15000 Hz. Restart
+after editing. A malformed, oversized, unreadable
+or out-of-range file is rejected in full; LED 1 turns red for two seconds and
+the firmware uses defaults. The same warning is shown if a detected drive
+fails to become ready in time. Unknown or duplicate keys are rejected; omitted
+keys use defaults. USB loop persistence remains disabled.
+
+The built-in defaults are:
+
+```json
+{
+  "settings": {
+    "grain-duration-ms": 60,
+    "grain-duration-variation-percent": 0,
+    "position-spread-ms": 0,
+    "grain-alignment-ms": 0,
+    "pitch-spread-semitones": 0,
+    "stereo-spread-percent": 0,
+    "grain-volume-spread-percent": 0,
+    "overlap": 2,
+    "interpolation": 0,
+    "window-shape": 0,
+    "min-frequency-hz": 0,
+    "max-frequency-hz": 0
+  }
+}
+```
+
+| Setting | Default | Accepted values | Description |
+|---|---:|---|---|
+| `grain-duration-ms` | `60` | `15`–`500` ms | Duration of each grain. Longer grains may sound smoother on sustained material but smear attacks; shorter grains emphasize detail but can sound more granular. |
+| `grain-duration-variation-percent` | `0` | `0`–`100`% | Random variation around the base duration, independently selected for each grain and clamped to 15–500 ms. |
+| `position-spread-ms` | `0` | `0`–`250` ms | Each new grain starts at a random offset up to this amount before or after the playhead, wrapping within the selected playback window. |
+| `grain-alignment-ms` | `0` | `0`–`10` ms | Search radius around each proposed grain start for a waveform resembling a currently playing grain. Zero disables the search. |
+| `pitch-spread-semitones` | `0` | `0`–`12` semitones | Maximum random pitch offset above or below the main pitch, chosen uniformly for each grain. |
+| `stereo-spread-percent` | `0` | `0`–`100`% | Maximum random pan distance from the grain's home output toward the opposite output, using equal-power gains. |
+| `grain-volume-spread-percent` | `0` | `0`–`100`% | Random per-grain attenuation range. At 0% all grains are full level; at 100% a grain can range from silent to full level. |
+| `overlap` | `2` | `1`–`3` | Average number of overlapping grains at speeds up to 1x. Higher values layer more grains and may smooth transitions, but increase CPU use. Fractional values are allowed. |
+| `interpolation` | `0` | `0` = linear; `1` = cubic | Interpolates audio samples read from the loop at fractional positions. Cubic may preserve high-frequency detail better at a higher CPU cost; it can also overshoot. |
+| `window-shape` | `0` | `0` = Hann; `1` = triangular; `2` = square-root Hann | Sets the grain amplitude envelope. Hann is the current default; triangular has straight-sided fades; square-root Hann has broader shoulders. Try them to compare texture and transitions. |
+| `min-frequency-hz` | `0` | `0` = off; otherwise greater than `0` and less than `24000` Hz | Per-grain high-pass cutoff. Frequencies below it are progressively attenuated. |
+| `max-frequency-hz` | `0` | `0` = off; otherwise greater than `0` and less than `24000` Hz | Per-grain low-pass cutoff. Frequencies above it are progressively attenuated. |
+
+Grain launch density increases with scan speed above 1x. For example, with
+60 ms grains and overlap `2`, the engine launches about 33 grains per second
+at 1x and 133 at 4x. The overlap limit keeps the fixed 16-grain pool within
+capacity at maximum speed. Window tables are precalculated at initialization
+and linearly interpolated during playback; the `interpolation` setting affects
+audio sample reads, not window lookup.
+
+Mix edits overlap and interpolation independently on L-opts and R-opts. Both
+start from the USB config values and revert to them on reboot; edits are not
+written to USB. Changes apply to newly launched grains, while active grains
+retain their original interpolation and gain. During a transition, overlap,
+loudness, or grain launches may temporarily vary until the old grains finish.
+
+The config provides the initial duration and variation for both channels.
+Edits on L-opts or R-opts affect only that channel and last until reboot; they
+do not write back to USB. Newly launched grains use the new values; existing
+grains finish at their original duration. Variation is uniform around the base:
+for example, 60 ms at 50% chooses 30–90 ms. Durations beyond 15–500 ms are
+clamped. At extreme variation, overlap and speed the launch rate is capped
+for the 16-grain pool, with gain compensation; transitions between settings
+may temporarily exhaust the pool and skip launches. Variation may alter
+loudness and stereo texture even with compensation.
+
+Position spread and alignment use the config as the initial setting for both
+channels; options-screen edits are independent and last until reboot. Spread
+is chosen per grain with independent left/right random sequences. Alignment
+examines 17 evenly spaced candidate positions, comparing eight samples against
+the strongest active grain before choosing the closest match. It is a bounded,
+coarse search, not guaranteed to improve every sound; it runs at grain launch,
+can add callback CPU spikes, and needs hardware headroom testing. With no
+active reference grain, alignment is skipped. Existing grains are unchanged.
+
+Pitch and stereo spread also start from the USB config for both channels;
+options-screen edits are per-channel and temporary. Each new grain chooses an
+independent pitch offset uniformly between minus and plus the selected range,
+and an independent pan from its home side toward the opposite output. At 100%
+pan can reach either side; at 0% grains remain on their home side. Grain pitch
+offset and pan stay fixed for its lifetime, while the main pitch control still
+affects active grains. Dry input and record monitoring remain on their original
+outputs, and loop level scales both wet outputs. Equal-power panning preserves
+individual grain power, not mono-summed level: correlated grains can sound
+louder when summed. Spread can change perceived loudness and add CPU work at
+grain launch; test for headroom and aliasing on hardware.
+
+Volume spread and window shape start from USB config for both channels and
+options-screen edits are per-channel until reboot. Each new grain chooses a
+gain uniformly between `(1 - spread)` and `1`, with independent random
+sequences per channel. This attenuates rather than boosts grains, so increasing
+spread lowers their average level. Each grain keeps its selected gain and
+window until it ends; changes apply to new grains. All three windows are
+precomputed at startup, and each shape uses its own overlap normalization.
+Mixed old and new grains during a change may temporarily alter loudness.
+
+Cubic interpolation does not prevent aliasing when pitching up. The engine
+compensates output gain for overlap and window shape, but settings can still
+change perceived loudness and texture. Non-default configurations need
+hardware listening and CPU-headroom testing.
+
+The frequency settings use independent per-grain first-order filters (about
+6 dB per octave, with a -3 dB cutoff), applied after pitch-shifting and before
+the grain envelope. They shape the playback output, not the recorded buffer
+or live monitor. They are gentle slopes, not a brick-wall frequency window,
+and are not anti-alias filters. Both are off by default. When both are enabled,
+the minimum must be lower than the maximum, or the whole file is rejected. For
+example, `min-frequency-hz: 200` and `max-frequency-hz: 8000` create a soft
+band-pass. Filtering each grain costs additional CPU; check on hardware.
+
+The options-screen frequency controls start at the USB settings for both
+channels and are independent, temporary edits. The bottom 1% of Shift+Atmosphere
+bypasses the high-pass; the top 1% of Atmosphere bypasses the low-pass. The
+remaining range uses a logarithmic scale with 20 Hz at the low end and 20 kHz
+at the high end. If both filters are enabled, the cutoff being adjusted stops
+just short of the other cutoff rather than crossing it; bypass is always
+available. USB values outside 20 Hz–20 kHz are supported, but their pickup
+targets sit at the nearest end of the knob range, and moving the control
+brings them into range. Changes apply to new grains; existing grains finish
+with their original filter coefficients. Coefficients are calculated at grain
+launch when needed, not per sample. This can add callback CPU spikes while
+turning the control, and old and new grains can temporarily sound different.
+
 The experimental build is separate from the known direct-playback build:
 
 ```sh
@@ -105,10 +285,10 @@ steps from modulating the read window or speed.
 Holding Shift+Reverse records from buffer index zero at 1x and captures a new
 working-loop duration. If Shift is released first, ordinary
 Reverse recording continues; when Reverse (button or gate) is released,
-playback snaps to the captured region. In L or R mode,
-Time follows the knob directly over the full range. In LR mode, moving a
-control applies a clamped offset to each channel's stored setting, so its
-travel is relative to the values latched on entering LR mode. Window changes
+playback snaps to the captured region. In the direct build, L and R controls
+follow the knob directly, while LR movement applies a clamped offset to each
+channel's stored setting. The granular build instead uses the per-channel
+pickup described above. Window changes
 are slewed during playback, and the loop seam has a short crossfade. During
 recording, the current write window stays fixed; Warp and Time changes apply
 immediately on ordinary Record release using the current working-loop size.
@@ -196,8 +376,10 @@ Press and release **Shift** to cycle modes, regardless of how long it is held.
 If a Shift secondary control, Shift+Reverse recording, or Shift+Freeze full
 erase is engaged during the hold, its function runs and the channel mode does
 not change. The firmware starts in LR to retain Phase 1 stereo behavior; the
-cycle is LR → L → R → LR. LED 1 green indicates L, LED 4 blue indicates R, and
-both indicate LR. Hold Shift with Mix to pan; Shift+Reverse records at 1x from
+cycle is LR → L → R → LR in the direct build; the granular build adds the
+two options screens described above. LED 1 green indicates L, LED 4 blue
+indicates R, and both indicate LR. In the direct build, hold Shift with Mix to
+pan; Shift+Reverse records at 1x from
 the start of the buffer and sets the working-loop duration to the held duration
 (up to 40 seconds).
 Shift+Freeze on the button starts a bounded, incremental full-buffer erase;

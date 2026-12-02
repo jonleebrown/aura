@@ -1,0 +1,16 @@
+{
+  "settings": {
+    "grain-duration-ms": 60,
+    "grain-duration-variation-percent": 0,
+    "position-spread-ms": 0,
+    "grain-alignment-ms": 0,
+    "pitch-spread-semitones": 0,
+    "stereo-spread-percent": 0,
+    "grain-volume-spread-percent": 0,
+    "overlap": 2,
+    "interpolation": 0,
+    "window-shape": 0,
+    "min-frequency-hz": 40,
+    "max-frequency-hz": 15000
+  }
+}

@@ -1,5 +1,7 @@
 #include "aurora.h"
 #include "aurora/dsp/KarmaControlState.h"
+#include "aurora/dsp/RecordingCapture.h"
+#include "aurora/dsp/ScreenButtonGate.h"
 #include "aurora/dsp/StereoLooper.h"
 #include "LoopWavStore.h"
 
@@ -7,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 
 using namespace daisy;
 using namespace aurora;
@@ -24,8 +27,7 @@ enum StorageStatus : uint8_t
 };
 
 Hardware hardware;
-// USB loop persistence is parked for later experimentation; keep all USB
-// storage access disabled in the normal firmware.
+// USB loop persistence is parked; the granular build reads configuration at boot.
 constexpr bool usbPersistenceEnabled = false;
 constexpr std::size_t sampleRate = 48000;
 constexpr std::size_t maxLoopSamples = 40U * sampleRate;
@@ -47,11 +49,8 @@ float filtered_control_inputs[aurora::dsp::KarmaControlState::ControlCount]{};
 bool control_input_filter_initialized = false;
 bool shift_consumed = false;
 bool shift_button_was_pressed = false;
-bool shift_record_was_active = false;
-uint32_t shift_record_samples = 0;
-bool empty_buffer_record_was_active = false;
-uint32_t empty_buffer_record_samples = 0;
-bool captured_window_pending = false;
+aurora::dsp::RecordingCapture recordingCapture;
+aurora::dsp::ScreenButtonGate screenButtonGate;
 LoopWavStore loopWavStore;
 volatile bool storage_io_busy = false;
 volatile bool storage_audio_quiesced = false;
@@ -65,6 +64,62 @@ uint32_t storage_activity_led_until = 0;
 bool storage_activity_led_on = false;
 uint32_t loop_end_pulse_until[2]{};
 char loopFilePath[16]{};
+
+#if defined(KARMA_GRANULAR_EXPERIMENT)
+bool bootUsbActive = false;
+void OnBootUsbActive(void*) { bootUsbActive = true; }
+void OnBootUsbDisconnect(void*) { bootUsbActive = false; }
+
+bool LoadGranularConfig(aurora::dsp::GranularConfig& config)
+{
+    hardware.PrepareMedia(nullptr, OnBootUsbDisconnect, OnBootUsbActive);
+    const uint32_t started = HAL_GetTick();
+    bool valid = true;
+    while ((!bootUsbActive || !usb.GetReady())
+           && HAL_GetTick() - started < 2500)
+    {
+        if (usb.Process() != USBHostHandle::Result::OK)
+        {
+            valid = false;
+            break;
+        }
+        System::Delay(10);
+    }
+    if (valid && (!bootUsbActive || !usb.GetReady()) && usb.GetPresent())
+        valid = false;
+
+    if (valid && bootUsbActive && usb.GetReady())
+    {
+        char path[64]{};
+        const int length = std::snprintf(path, sizeof(path), "%sgranular-config.json",
+                                         fatfs_interface.GetUSBPath());
+        if (length < 0 || static_cast<std::size_t>(length) >= sizeof(path))
+            valid = false;
+        else
+        {
+            FIL file;
+            const FRESULT opened = f_open(&file, path, FA_READ);
+            if (opened == FR_OK)
+            {
+                char text[1024]{};
+                UINT bytesRead = 0;
+                const bool sizeOk = f_size(&file) < sizeof(text);
+                const FRESULT read = sizeOk
+                                   ? f_read(&file, text, sizeof(text) - 1, &bytesRead)
+                                   : FR_INVALID_PARAMETER;
+                const FRESULT closed = f_close(&file);
+                valid = read == FR_OK && closed == FR_OK && bytesRead > 0
+                     && std::strlen(text) == bytesRead && config.Parse(text);
+            }
+            else if (opened != FR_NO_FILE && opened != FR_NO_PATH)
+                valid = false;
+        }
+    }
+    if (!usbPersistenceEnabled && usb.Deinit() != USBHostHandle::Result::OK)
+        valid = false;
+    return valid;
+}
+#endif
 
 using ControlState = aurora::dsp::KarmaControlState;
 using LooperParameters = aurora::dsp::StereoLooper::ChannelParameters;
@@ -102,6 +157,12 @@ LooperParameters MakeLooperParameters(std::size_t channel,
                       : ControlState::MapTimeRatio(controls.controls[ControlState::Time])
                             * static_cast<float>(workingLoopSamples)
                             / static_cast<float>(maxLoopSamples);
+#if defined(KARMA_GRANULAR_EXPERIMENT)
+    if (!fullLength && !finishCapturedWindow)
+        parameters.length = ControlState::MapGranularLengthFrames(
+            controls.controls[ControlState::Time], workingLoopSamples, sampleRate)
+            / static_cast<float>(maxLoopSamples);
+#endif
     parameters.regionLength = fullLength
                             ? 1.0f
                             : static_cast<float>(workingLoopSamples)
@@ -115,7 +176,8 @@ LooperParameters MakeLooperParameters(std::size_t channel,
                          : ControlState::MapBlurSpeed(
                                controls.controls[ControlState::Blur]);
 #if defined(KARMA_GRANULAR_EXPERIMENT)
-    if (!fullLength)
+    if (!fullLength
+        && controlState.GetBlurSpeedMode() == ControlState::BlurSpeedMode::Continuous)
         parameters.speed =
             ControlState::MapGranularSpeed(controls.controls[ControlState::Blur]);
 #endif
@@ -128,8 +190,7 @@ LooperParameters MakeLooperParameters(std::size_t channel,
     parameters.inputMonitorLevel =
         ControlState::MapGranularLevel(
             ControlState::MapMix(controls.controls[ControlState::Mix]));
-    parameters.inputRecordLevel =
-        ControlState::MapGranularLevel(controls.inputRecordLevel);
+    parameters.inputRecordLevel = controls.inputRecordLevel;
     parameters.loopLevel = ControlState::MapGranularLevel(
         controls.controls[ControlState::Atmosphere]);
 #else
@@ -445,6 +506,8 @@ void UpdateModeIndicator()
     const auto mode = controlState.GetMode();
     mode_indicator = mode == ControlState::Mode::Left ? 0x01
                    : mode == ControlState::Mode::Right ? 0x02
+                   : mode == ControlState::Mode::LeftOptions ? 0x04
+                   : mode == ControlState::Mode::RightOptions ? 0x08
                                                        : 0x03;
 }
 
@@ -480,10 +543,14 @@ void UpdateChannelLeds()
     const bool rightSelected = (mode_indicator & 0x02U) != 0;
     const bool leftLoopRestart = now < loop_end_pulse_until[0];
     const bool rightLoopRestart = now < loop_end_pulse_until[1];
-    hardware.SetLed(LED_1, 0.0f, leftSelected ? 1.0f : 0.0f, 0.0f);
+    const bool leftOptions = mode_indicator == 0x04;
+    const bool rightOptions = mode_indicator == 0x08;
+    hardware.SetLed(LED_1, leftOptions ? 1.0f : 0.0f,
+                    leftSelected || leftOptions ? 1.0f : 0.0f, 0.0f);
     hardware.SetLed(LED_2, 0.0f, leftLoopRestart ? 1.0f : 0.0f, 0.0f);
     hardware.SetLed(LED_3, 0.0f, 0.0f, rightLoopRestart ? 1.0f : 0.0f);
-    hardware.SetLed(LED_4, 0.0f, 0.0f, rightSelected ? 1.0f : 0.0f);
+    hardware.SetLed(LED_4, rightOptions ? 1.0f : 0.0f, 0.0f,
+                    rightSelected ? 1.0f : 0.0f);
 }
 void AudioCallback(AudioHandle::InputBuffer input,
                    AudioHandle::OutputBuffer output,
@@ -539,62 +606,33 @@ void AudioCallback(AudioHandle::InputBuffer input,
     if (shiftHeld && !shift_button_was_pressed)
         shift_consumed = false;
 
-    const bool recordHeld = hardware.GetButton(SW_REVERSE).Pressed()
+    const bool rawRecordHeld = hardware.GetButton(SW_REVERSE).Pressed()
                          || hardware.GetGateState(GATE_REVERSE);
-    const bool eraseHeld = hardware.GetButton(SW_FREEZE).Pressed()
+    const bool rawEraseHeld = hardware.GetButton(SW_FREEZE).Pressed()
                         || hardware.GetGateState(GATE_FREEZE);
-    const bool fullErase = shiftHeld && hardware.GetButton(SW_FREEZE).Pressed();
-    const bool shiftRecordActive = shiftHeld && recordHeld;
-    const bool emptyBufferRecordActive = workingLoopSamples == 0 && recordHeld;
-    const bool wasEmptyBufferRecord = empty_buffer_record_was_active;
-    if (emptyBufferRecordActive != empty_buffer_record_was_active)
-    {
-        if (emptyBufferRecordActive)
-            empty_buffer_record_samples = 0;
-        else
-        {
-            workingLoopSamples = empty_buffer_record_samples > 0
-                               ? empty_buffer_record_samples
-                               : 1;
-            captured_window_pending = true;
-        }
-        empty_buffer_record_was_active = emptyBufferRecordActive;
-    }
-    if (emptyBufferRecordActive)
-    {
-        const uint32_t remaining =
-            static_cast<uint32_t>(maxLoopSamples) - empty_buffer_record_samples;
-        empty_buffer_record_samples += static_cast<uint32_t>(frameCount) < remaining
-                                     ? static_cast<uint32_t>(frameCount)
-                                     : remaining;
-    }
-    if (shiftRecordActive != shift_record_was_active)
-    {
-        if (shiftRecordActive)
-            shift_record_samples = 0;
-        else if (shift_record_was_active && !wasEmptyBufferRecord)
-        {
-            workingLoopSamples = shift_record_samples > 0
-                               ? shift_record_samples
-                               : 1;
-            captured_window_pending = true;
-        }
-        shift_record_was_active = shiftRecordActive;
-    }
-    if (shiftRecordActive)
-    {
-        shift_consumed = true;
-        const uint32_t remaining = static_cast<uint32_t>(maxLoopSamples) - shift_record_samples;
-        shift_record_samples += static_cast<uint32_t>(frameCount) < remaining
-                             ? static_cast<uint32_t>(frameCount)
-                             : remaining;
-    }
+    const auto buttons = screenButtonGate.Update(controlState.IsOptionsScreen(),
+                                                  rawRecordHeld, rawEraseHeld);
+    const bool recordHeld = buttons.record;
+    const bool eraseHeld = buttons.erase;
+    const bool fullErase = eraseHeld && shiftHeld
+                        && hardware.GetButton(SW_FREEZE).Pressed();
+    const bool captureBlocked = fullErase || looper.IsClearing();
+    const auto capture = recordingCapture.Update(recordHeld,
+                                                  shiftHeld,
+                                                  captureBlocked,
+                                                  frameCount,
+                                                  maxLoopSamples,
+                                                  workingLoopSamples);
+    const bool shiftRecordActive = !captureBlocked && shiftHeld && recordHeld;
     controlState.Update(controlInputs,
                         shiftHeld,
-                        hardware.GetKnobValue(KNOB_BLUR));
+                        hardware.GetKnobValue(KNOB_BLUR),
+                        hardware.GetKnobValue(KNOB_MIX));
     if (controlState.ShiftActionTriggeredThisUpdate()
         || shiftRecordActive
-        || fullErase)
+        || fullErase
+        || (controlState.IsOptionsScreen() && shiftHeld
+            && (rawRecordHeld || rawEraseHeld)))
         shift_consumed = true;
 
     if (!shiftHeld && shift_button_was_pressed)
@@ -609,23 +647,39 @@ void AudioCallback(AudioHandle::InputBuffer input,
     const bool leftActive = controlState.IsChannelActive(0);
     const bool rightActive = controlState.IsChannelActive(1);
     const bool normalErase = eraseHeld && !fullErase;
-    const bool finishCapturedWindow = captured_window_pending && !recordHeld;
+    const bool finishCapturedWindow = capture.finishCapturedWindow;
     const auto leftParameters = MakeLooperParameters(0,
                                                       leftActive,
-                                                      recordHeld,
+                                                      recordHeld && !captureBlocked,
                                                       normalErase,
                                                       fullErase,
-                                                      shiftRecordActive
-                                                          || emptyBufferRecordActive,
+                                                      capture.fromStart,
                                                       finishCapturedWindow);
     const auto rightParameters = MakeLooperParameters(1,
                                                        rightActive,
-                                                       recordHeld,
+                                                       recordHeld && !captureBlocked,
                                                        normalErase,
                                                        fullErase,
-                                                       shiftRecordActive
-                                                           || emptyBufferRecordActive,
+                                                       capture.fromStart,
                                                        finishCapturedWindow);
+#if defined(KARMA_GRANULAR_EXPERIMENT)
+    for (std::size_t channel = 0; channel < 2; ++channel)
+    {
+        const auto& controls = controlState.GetChannel(channel);
+        looper.SetGranularDuration(channel, controls.grainDurationMs,
+                                   controls.grainDurationVariationPercent);
+        looper.SetGranularPositionOptions(channel, controls.positionSpreadMs,
+                                          controls.grainAlignmentMs);
+        looper.SetGranularOverlapAndInterpolation(channel, controls.grainOverlap,
+                                                  controls.grainInterpolation);
+        looper.SetGranularPitchAndStereoSpread(channel, controls.pitchSpreadSemitones,
+                                               controls.stereoSpreadPercent);
+        looper.SetGranularVolumeAndWindow(channel, controls.grainVolumeSpreadPercent,
+                                         controls.grainWindowShape);
+        looper.SetGranularFrequencyRange(channel, controls.minFrequencyHz,
+                                         controls.maxFrequencyHz);
+    }
+#endif
     looper.ProcessBlock(input[0],
                         input[1],
                         output[0],
@@ -636,12 +690,13 @@ void AudioCallback(AudioHandle::InputBuffer input,
     if (looper.TakeClearCompleted())
     {
         workingLoopSamples = 0;
+        recordingCapture.Reset();
         looper.StopPlayback();
         loop_end_events = 0;
         clear_loop_led_pulses = true;
     }
     if (finishCapturedWindow)
-        captured_window_pending = false;
+        recordingCapture.Finish();
     loop_end_events |= looper.TakeLoopEndEvents();
     recording_status = looper.IsRecording();
     erasing_status = looper.IsErasing();
@@ -670,17 +725,28 @@ int main(void)
     hardware.WriteLeds();
 #if defined(KARMA_GRANULAR_EXPERIMENT)
     controlState.SetGranularControlsEnabled(true);
-    if (!looper.InitializeGranular(sampleRate))
+    aurora::dsp::GranularConfig granularConfig;
+    if (!LoadGranularConfig(granularConfig))
+    {
+        granularConfig = aurora::dsp::GranularConfig{};
+        hardware.SetLed(LED_1, 1.0f, 0.0f, 0.0f);
+        hardware.WriteLeds();
+        System::Delay(2000);
+    }
+    if (!looper.InitializeGranular(sampleRate, granularConfig))
     {
         hardware.SetLed(LED_1, 1.0f, 0.0f, 0.0f);
         hardware.WriteLeds();
         while (1)
             System::Delay(250);
     }
+    controlState.SetGranularDefaults(granularConfig);
     looper.SetGranularEnabled(true);
 #endif
+#if !defined(KARMA_GRANULAR_EXPERIMENT)
     if (usbPersistenceEnabled)
         hardware.PrepareMedia();
+#endif
     hardware.StartAudio(AudioCallback);
 
     while (1)
