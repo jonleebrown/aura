@@ -124,6 +124,29 @@ class KarmaControlState
         return Clamp(control) * 2.0f;
     }
 
+    static float MapGrainDuration(float control)
+    {
+        return 2.0f * std::pow(500.0f, Clamp(control));
+    }
+
+    static float GrainDurationPickup(float durationMs)
+    {
+        return Clamp(std::log(durationMs / 2.0f) / std::log(500.0f));
+    }
+
+    static float MapGrainOverlap(float control)
+    {
+        control = Clamp(control);
+        return control <= 0.5f ? 0.05f + 0.4f * control
+                               : 0.25f + 5.5f * (control - 0.5f);
+    }
+
+    static float GrainOverlapPickup(float overlap)
+    {
+        return overlap <= 0.25f ? (overlap - 0.05f) / 0.4f
+                                : 0.5f + (overlap - 0.25f) / 5.5f;
+    }
+
     static float MapGrainFrequency(float control, bool highPass)
     {
         constexpr float endpoint = 0.01f;
@@ -228,7 +251,7 @@ class KarmaControlState
             const float current = Clamp(inputs[Warp]);
             const float target = shiftHeld
                                ? channels_[channel].grainDurationVariationPercent / 100.0f
-                               : (channels_[channel].grainDurationMs - 15.0f) / 485.0f;
+                               : GrainDurationPickup(channels_[channel].grainDurationMs);
             if (optionWarpPickup_
                 && CrossesPickup(optionWarpPrevious_, current, target))
                 optionWarpPickup_ = false;
@@ -239,7 +262,7 @@ class KarmaControlState
                 if (shiftHeld)
                     channels_[channel].grainDurationVariationPercent = current * 100.0f;
                 else
-                    channels_[channel].grainDurationMs = 15.0f + current * 485.0f;
+                    channels_[channel].grainDurationMs = MapGrainDuration(current);
             }
             const float blur = Clamp(inputs[Blur]);
             const float blurTarget = shiftHeld
@@ -259,8 +282,10 @@ class KarmaControlState
             }
             const float mix = Clamp(inputs[Mix]);
             const float mixTarget = shiftHeld
-                                  ? (channels_[channel].grainInterpolation == 0 ? 0.25f : 0.75f)
-                                  : (channels_[channel].grainOverlap - 1.0f) * 0.5f;
+                                  ? (channels_[channel].grainInterpolation == 1 ? 1.0f / 6.0f
+                                     : channels_[channel].grainInterpolation == 0 ? 0.5f
+                                     : 5.0f / 6.0f)
+                                  : GrainOverlapPickup(channels_[channel].grainOverlap);
             if (optionMixPickup_
                 && CrossesPickup(optionMixPrevious_, mix, mixTarget))
                 optionMixPickup_ = false;
@@ -269,11 +294,18 @@ class KarmaControlState
                 && (!shiftHeld || std::fabs(mix - shiftLatch_[Mix]) > 0.02f))
             {
                 if (!shiftHeld)
-                    channels_[channel].grainOverlap = 1.0f + mix * 2.0f;
-                else if (mix >= 0.53f)
-                    channels_[channel].grainInterpolation = 1;
-                else if (mix <= 0.47f)
-                    channels_[channel].grainInterpolation = 0;
+                    channels_[channel].grainOverlap = MapGrainOverlap(mix);
+                else
+                {
+                    int& interpolation = channels_[channel].grainInterpolation;
+                    if (mix < 1.0f / 3.0f - 0.03f)
+                        interpolation = 1;
+                    else if (mix > 2.0f / 3.0f + 0.03f)
+                        interpolation = 2;
+                    else if ((interpolation == 1 && mix > 1.0f / 3.0f + 0.03f)
+                             || (interpolation == 2 && mix < 2.0f / 3.0f - 0.03f))
+                        interpolation = 0;
+                }
             }
             const float time = Clamp(inputs[Time]);
             const float timeTarget = shiftHeld
@@ -294,7 +326,7 @@ class KarmaControlState
             const float reflect = Clamp(inputs[Reflect]);
             const float reflectTarget = shiftHeld
                                       ? (static_cast<float>(channels_[channel].grainWindowShape)
-                                         + 0.5f) / 3.0f
+                                         + 0.5f) / 8.0f
                                       : channels_[channel].grainVolumeSpreadPercent / 100.0f;
             if (optionReflectPickup_
                 && CrossesPickup(optionReflectPrevious_, reflect, reflectTarget))
@@ -308,14 +340,11 @@ class KarmaControlState
                 else
                 {
                     int& shape = channels_[channel].grainWindowShape;
-                    constexpr float deadband = 0.03f;
-                    if (reflect < 1.0f / 3.0f - deadband)
-                        shape = 0;
-                    else if (reflect > 2.0f / 3.0f + deadband)
-                        shape = 2;
-                    else if ((shape == 0 && reflect > 1.0f / 3.0f + deadband)
-                             || (shape == 2 && reflect < 2.0f / 3.0f - deadband))
-                        shape = 1;
+                    constexpr float deadband = 0.01f;
+                    while (shape < 7 && reflect > (shape + 1) / 8.0f + deadband)
+                        ++shape;
+                    while (shape > 0 && reflect < shape / 8.0f - deadband)
+                        --shape;
                 }
             }
             const float atmosphere = Clamp(inputs[Atmosphere]);

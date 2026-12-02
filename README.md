@@ -85,22 +85,23 @@ Shift+Atmosphere resampling is not implemented in this first pass.
 
 Tap Shift to cycle **LR → L → R → L-opts → R-opts → LR**. On L-opts,
 LED 1 is yellow; on R-opts, LED 4 is red. On either options screen, **Warp**
-sets that channel's grain duration from 15 to 500 ms; **Shift+Warp** sets its
+sets that channel's grain duration from 2 to 1,000 ms on a logarithmic curve;
+**Shift+Warp** sets its
 duration variation from 0 to 100%. **Blur** sets position spread from 0 to
 250 ms; **Shift+Blur** sets grain-start alignment from 0 to 10 ms. **Mix**
-sets overlap continuously from 1 to 3; **Shift+Mix** selects linear
-interpolation in the lower half and cubic in the upper half. The stepped
-interpolation choice has a small deadband around the midpoint to prevent
-rapid switching. **Time** sets pitch spread from 0 to 12 semitones;
+sets overlap from 0.05 at minimum, through 0.25 at noon, to 3 at maximum.
+**Shift+Mix** selects cubic, linear, then nearest-neighbor interpolation in
+three stepped regions, with hysteresis. **Time** sets pitch spread from 0 to 12 semitones;
 **Shift+Time** sets stereo spread from 0 to 100%. **Reflect** sets grain
-volume spread from 0 to 100%; **Shift+Reflect** selects Hann, triangular, or
-square-root Hann windows in three stepped regions, with hysteresis at their
-boundaries. Each uses pickup: move the control (including CV) through the
+volume spread from 0 to 100%; **Shift+Reflect** selects Hann, triangular,
+square-root Hann, ramp up, ramp down, stepped ramp up, stepped ramp down, and
+short-fade square in eight stepped regions, with hysteresis at their boundaries.
+Each uses pickup: move the control (including CV) through the
 current setting before it
-takes effect. For interpolation pickup, the target is 25% of Mix travel for
-linear and 75% for cubic; move from there into the other half to change it.
-For window-shape pickup, the targets are approximately 17%, 50%, and 83% of
-Reflect travel, respectively. **Atmosphere** sets the grain low-pass maximum
+takes effect. For interpolation pickup, the targets are approximately 17%,
+50%, and 83% of Mix travel for cubic, linear, and nearest, respectively.
+For window-shape pickup, the target is the center of the selected eighth of
+Reflect travel. **Atmosphere** sets the grain low-pass maximum
 frequency; **Shift+Atmosphere** sets the high-pass minimum frequency. Both use
 a logarithmic 20 Hz–20 kHz scale. Turn Atmosphere fully clockwise to bypass
 the low-pass, or Shift+Atmosphere fully counter-clockwise to bypass the
@@ -165,25 +166,31 @@ The built-in defaults are:
 
 | Setting | Default | Accepted values | Description |
 |---|---:|---|---|
-| `grain-duration-ms` | `60` | `15`–`500` ms | Duration of each grain. Longer grains may sound smoother on sustained material but smear attacks; shorter grains emphasize detail but can sound more granular. |
-| `grain-duration-variation-percent` | `0` | `0`–`100`% | Random variation around the base duration, independently selected for each grain and clamped to 15–500 ms. |
-| `position-spread-ms` | `0` | `0`–`250` ms | Each new grain starts at a random offset up to this amount before or after the playhead, wrapping within the selected playback window. |
+| `grain-duration-ms` | `60` | `2`–`1,000` ms | Base grain duration; Warp is logarithmic. |
+| `grain-duration-variation-percent` | `0` | `0`–`100`% | Uniform additive variation around the base, clamped to 2–2,000 ms; e.g. 1,000 ms at 100% can reach 2,000 ms. |
+| `position-spread-ms` | `0` | `0`–`250` ms | Random start offset before or after the playhead. When nonzero, grains read and wrap across the entire recorded region. |
 | `grain-alignment-ms` | `0` | `0`–`10` ms | Search radius around each proposed grain start for a waveform resembling a currently playing grain. Zero disables the search. |
 | `pitch-spread-semitones` | `0` | `0`–`12` semitones | Maximum random pitch offset above or below the main pitch, chosen uniformly for each grain. |
 | `stereo-spread-percent` | `0` | `0`–`100`% | Maximum random pan distance from the grain's home output toward the opposite output, using equal-power gains. |
-| `grain-volume-spread-percent` | `0` | `0`–`100`% | Random per-grain attenuation range. At 0% all grains are full level; at 100% a grain can range from silent to full level. |
-| `overlap` | `2` | `1`–`3` | Average number of overlapping grains at speeds up to 1x. Higher values layer more grains and may smooth transitions, but increase CPU use. Fractional values are allowed. |
-| `interpolation` | `0` | `0` = linear; `1` = cubic | Interpolates audio samples read from the loop at fractional positions. Cubic may preserve high-frequency detail better at a higher CPU cost; it can also overshoot. |
-| `window-shape` | `0` | `0` = Hann; `1` = triangular; `2` = square-root Hann | Sets the grain amplitude envelope. Hann is the current default; triangular has straight-sided fades; square-root Hann has broader shoulders. Try them to compare texture and transitions. |
+| `grain-volume-spread-percent` | `0` | `0`–`100`% | Random attenuation plus drop probability, increasing to 50% dropped grains at maximum. |
+| `overlap` | `2` | `0.05`–`3` | Grain duration divided by nominal launch interval at speeds up to 1x; values below 1 make gaps. |
+| `interpolation` | `0` | `0` = linear; `1` = cubic; `2` = nearest | Audio sample interpolation. Nearest is intentionally rougher at fractional positions. |
+| `window-shape` | `0` | `0` Hann; `1` triangle; `2` square-root Hann; `3` ramp up; `4` ramp down; `5` stepped up; `6` stepped down; `7` short-fade square | Grain amplitude envelope. Ramps and steps can click; square has 1 ms edge fades, capped at half the grain duration. |
 | `min-frequency-hz` | `0` | `0` = off; otherwise greater than `0` and less than `24000` Hz | Per-grain high-pass cutoff. Frequencies below it are progressively attenuated. |
 | `max-frequency-hz` | `0` | `0` = off; otherwise greater than `0` and less than `24000` Hz | Per-grain low-pass cutoff. Frequencies above it are progressively attenuated. |
 
 Grain launch density increases with scan speed above 1x. For example, with
 60 ms grains and overlap `2`, the engine launches about 33 grains per second
 at 1x and 133 at 4x. The overlap limit keeps the fixed 16-grain pool within
-capacity at maximum speed. Window tables are precalculated at initialization
-and linearly interpolated during playback; the `interpolation` setting affects
-audio sample reads, not window lookup.
+capacity by capping launch rate at extreme speed and variation; consequently
+actual overlap and gaps can differ from the selected value. For a fixed grain
+duration at speeds up to 1x, 0.25 overlap has three grain durations of silence
+and 0.05 has nineteen. Duration variation and dropped grains change the gaps.
+Sparse settings do not amplify grains to compensate for silence. Changing a
+setting rescales the pending launch countdown. Window tables are precalculated
+at initialization and linearly interpolated during playback; the short-fade
+square is calculated per grain to maintain its time-based fade. The
+`interpolation` setting affects audio sample reads, not window lookup.
 
 Mix edits overlap and interpolation independently on L-opts and R-opts. Both
 start from the USB config values and revert to them on reboot; edits are not
@@ -195,7 +202,7 @@ The config provides the initial duration and variation for both channels.
 Edits on L-opts or R-opts affect only that channel and last until reboot; they
 do not write back to USB. Newly launched grains use the new values; existing
 grains finish at their original duration. Variation is uniform around the base:
-for example, 60 ms at 50% chooses 30–90 ms. Durations beyond 15–500 ms are
+for example, 60 ms at 50% chooses 30–90 ms. Durations beyond 2–2,000 ms are
 clamped. At extreme variation, overlap and speed the launch rate is capped
 for the 16-grain pool, with gain compensation; transitions between settings
 may temporarily exhaust the pool and skip launches. Variation may alter
@@ -203,10 +210,14 @@ loudness and stereo texture even with compensation.
 
 Position spread and alignment use the config as the initial setting for both
 channels; options-screen edits are independent and last until reboot. Spread
-is chosen per grain with independent left/right random sequences. Alignment
+is chosen per grain with independent left/right random sequences. With spread
+enabled, each new grain reads the full recorded region, not just Start/Length;
+the launch playhead still scans within Start/Length. With spread off, grains
+stay within that selected window. Alignment
 examines 17 evenly spaced candidate positions, comparing eight samples against
 the strongest active grain before choosing the closest match. It is a bounded,
-coarse search, not guaranteed to improve every sound; it runs at grain launch,
+coarse search, not guaranteed to improve every sound; it can soften the
+randomness of scatter. It runs at grain launch,
 can add callback CPU spikes, and needs hardware headroom testing. With no
 active reference grain, alignment is skipped. Existing grains are unchanged.
 
@@ -223,15 +234,16 @@ louder when summed. Spread can change perceived loudness and add CPU work at
 grain launch; test for headroom and aliasing on hardware.
 
 Volume spread and window shape start from USB config for both channels and
-options-screen edits are per-channel until reboot. Each new grain chooses a
-gain uniformly between `(1 - spread)` and `1`, with independent random
-sequences per channel. This attenuates rather than boosts grains, so increasing
-spread lowers their average level. Each grain keeps its selected gain and
-window until it ends; changes apply to new grains. All three windows are
-precomputed at startup, and each shape uses its own overlap normalization.
+options-screen edits are per-channel until reboot. Each scheduled grain has
+a drop probability of `spread / 2`; otherwise it chooses a gain uniformly
+between `(1 - spread)` and `1`, with independent random sequences per channel.
+This attenuates rather than boosts grains, so increasing spread lowers their
+average level. Each grain keeps its selected gain and window until it ends;
+changes apply to new grains. Each shape uses its own overlap normalization.
 Mixed old and new grains during a change may temporarily alter loudness.
 
-Cubic interpolation does not prevent aliasing when pitching up. The engine
+Cubic interpolation does not prevent aliasing when pitching up; nearest
+interpolation can introduce additional aliasing. The engine
 compensates output gain for overlap and window shape, but settings can still
 change perceived loudness and texture. Non-default configurations need
 hardware listening and CPU-headroom testing.

@@ -26,8 +26,8 @@ struct GranularConfig
 
     bool IsValid() const
     {
-        return std::isfinite(grainDurationMs) && grainDurationMs >= 15.0f
-            && grainDurationMs <= 500.0f
+        return std::isfinite(grainDurationMs) && grainDurationMs >= 2.0f
+            && grainDurationMs <= 1000.0f
             && std::isfinite(grainDurationVariationPercent)
             && grainDurationVariationPercent >= 0.0f
             && grainDurationVariationPercent <= 100.0f
@@ -41,9 +41,9 @@ struct GranularConfig
             && stereoSpreadPercent <= 100.0f
             && std::isfinite(grainVolumeSpreadPercent)
             && grainVolumeSpreadPercent >= 0.0f && grainVolumeSpreadPercent <= 100.0f
-            && std::isfinite(overlap) && overlap >= 1.0f && overlap <= 3.0f
-            && interpolation >= 0 && interpolation <= 1
-            && windowShape >= 0 && windowShape <= 2
+            && std::isfinite(overlap) && overlap >= 0.05f && overlap <= 3.0f
+            && interpolation >= 0 && interpolation <= 2
+            && windowShape >= 0 && windowShape <= 7
             && std::isfinite(minFrequencyHz)
             && minFrequencyHz >= 0.0f && minFrequencyHz < 24000.0f
             && std::isfinite(maxFrequencyHz)
@@ -105,13 +105,13 @@ struct GranularConfig
                 parsed.overlap = value;
             else if (bit == 4)
             {
-                if (value != 0.0f && value != 1.0f)
+                if (value != 0.0f && value != 1.0f && value != 2.0f)
                     return false;
                 parsed.interpolation = static_cast<int>(value);
             }
             else if (bit == 8)
             {
-                if (value != 0.0f && value != 1.0f && value != 2.0f)
+                if (value < 0.0f || value > 7.0f || value != std::floor(value))
                     return false;
                 parsed.windowShape = static_cast<int>(value);
             }

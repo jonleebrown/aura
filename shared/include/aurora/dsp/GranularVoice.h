@@ -16,6 +16,7 @@ class GranularVoice
   public:
     static constexpr std::size_t MaxGrains = 16;
     static constexpr std::size_t WindowSize = 512;
+    static constexpr std::size_t WindowCount = 8;
     static constexpr float GrainDurationSeconds = 0.06f;
     static constexpr float GrainDensityHz = 33.333333f;
 
@@ -32,7 +33,7 @@ class GranularVoice
         UpdateDuration(config.grainDurationMs, config.grainDurationVariationPercent);
         cachedMinFrequencyHz_ = -1.0f;
         cachedMaxFrequencyHz_ = -1.0f;
-        float windowSum[3]{};
+        float windowSum[WindowCount]{};
         for (std::size_t index = 0; index < WindowSize; ++index)
         {
             const float phase = static_cast<float>(index)
@@ -41,10 +42,15 @@ class GranularVoice
             window_[0][index] = hann;
             window_[1][index] = 1.0f - std::fabs(2.0f * phase - 1.0f);
             window_[2][index] = std::sqrt(hann);
-            for (std::size_t shape = 0; shape < 3; ++shape)
+            window_[3][index] = phase;
+            window_[4][index] = 1.0f - phase;
+            window_[5][index] = std::floor(phase * 8.0f) / 8.0f;
+            window_[6][index] = 1.0f - window_[5][index];
+            window_[7][index] = 1.0f;
+            for (std::size_t shape = 0; shape < WindowCount; ++shape)
                 windowSum[shape] += window_[shape][index];
         }
-        for (std::size_t shape = 0; shape < 3; ++shape)
+        for (std::size_t shape = 0; shape < WindowCount; ++shape)
             windowMean_[shape] = windowSum[shape] / static_cast<float>(WindowSize - 1);
         UpdateOverlap(config.overlap);
         initialized_ = true;
@@ -57,6 +63,7 @@ class GranularVoice
         for (auto& grain : grains_)
             grain = Grain{};
         samplesUntilSpawn_ = 0.0f;
+        previousSpawnInterval_ = 0.0f;
     }
 
     void SetDuration(float durationMs, float variationPercent)
@@ -113,7 +120,7 @@ class GranularVoice
 
     static float VaryDuration(float durationMs, float variationPercent, float unit)
     {
-        return std::fmax(15.0f, std::fmin(500.0f, durationMs
+        return std::fmax(2.0f, std::fmin(2000.0f, durationMs
             * (1.0f + (2.0f * unit - 1.0f) * variationPercent * 0.01f)));
     }
 
@@ -139,6 +146,10 @@ class GranularVoice
         const float nominalInterval = sampleRate_ / spawnRate;
         const float spawnIntervalSamples = std::max(nominalInterval,
                                                      maximumDurationSamples_ / 15.0f);
+        if (previousSpawnInterval_ > 0.0f && samplesUntilSpawn_ > 0.0f
+            && spawnIntervalSamples != previousSpawnInterval_)
+            samplesUntilSpawn_ *= spawnIntervalSamples / previousSpawnInterval_;
+        previousSpawnInterval_ = spawnIntervalSamples;
         if (samplesUntilSpawn_ <= 0.0f)
         {
             Spawn(buffer, regionFrames, start, phase * length, length, pitchRatio,
@@ -162,11 +173,17 @@ class GranularVoice
             const float windowFraction = windowPosition
                                        - static_cast<float>(windowIndex);
             const float* window = window_[grain.windowShape];
-            const float envelope = window[windowIndex]
-                                 + (window[nextWindowIndex]
-                                    - window[windowIndex]) * windowFraction;
-            const float readPosition = Wrap(grain.readPosition, length);
-            float sample = Read(buffer, regionFrames, start + readPosition,
+            float envelope = window[windowIndex]
+                           + (window[nextWindowIndex]
+                              - window[windowIndex]) * windowFraction;
+            if (grain.windowShape == 7)
+                envelope = std::fmin(1.0f, std::fmin(grain.phase,
+                    1.0f - grain.phase) / grain.edgeFadePhase);
+            const float grainLength = grain.fullRegion
+                                    ? static_cast<float>(regionFrames) : length;
+            const float readPosition = Wrap(grain.readPosition, grainLength);
+            float sample = Read(buffer, regionFrames,
+                                (grain.fullRegion ? 0.0f : start) + readPosition,
                                 grain.interpolation);
             if (grain.highPassEnabled)
             {
@@ -196,7 +213,7 @@ class GranularVoice
             opposite += contribution * grain.oppositeGain;
 
             grain.readPosition = Wrap(grain.readPosition
-                + pitchRatio * grain.pitchMultiplier, length);
+                + pitchRatio * grain.pitchMultiplier, grainLength);
             grain.phase += grain.phaseStep;
             if (grain.phase >= 1.0f)
                 grain.active = false;
@@ -219,6 +236,7 @@ class GranularVoice
         float pitchMultiplier = 1.0f;
         float homeGain = 1.0f;
         float oppositeGain = 0.0f;
+        float edgeFadePhase = 0.0f;
         int interpolation = 0;
         int windowShape = 0;
         float highPassFeed = 0.0f;
@@ -232,6 +250,7 @@ class GranularVoice
         bool filterInitialized = false;
         bool highPassEnabled = false;
         bool lowPassEnabled = false;
+        bool fullRegion = false;
         bool active = false;
     };
 
@@ -273,7 +292,8 @@ class GranularVoice
     {
         config_.overlap = overlap;
         gain_ = config_.windowShape == 0 && overlap == 2.0f
-              ? 1.0f : 1.0f / (overlap * windowMean_[config_.windowShape]);
+              ? 1.0f : 1.0f / (std::max(1.0f, overlap)
+                               * windowMean_[config_.windowShape]);
         spawnRate_ = overlap * sampleRate_
                    / static_cast<float>(grainDurationSamples_);
     }
@@ -293,12 +313,12 @@ class GranularVoice
         float mean = durationMs;
         if (width > 0.0f)
         {
-            const float below = std::fmax(0.0f, 15.0f - low);
-            const float above = std::fmax(0.0f, high - 500.0f);
+            const float below = std::fmax(0.0f, 2.0f - low);
+            const float above = std::fmax(0.0f, high - 2000.0f);
             mean += (below * below - above * above) / (2.0f * width);
         }
         durationGain_ = durationMs / mean;
-        maximumDurationSamples_ = std::fmin(500.0f, high) * sampleRate_ * 0.001f;
+        maximumDurationSamples_ = std::fmin(2000.0f, high) * sampleRate_ * 0.001f;
     }
 
     static float Wrap(float position, float length)
@@ -316,6 +336,8 @@ class GranularVoice
         const auto first = static_cast<std::size_t>(position);
         const auto second = (first + 1) % regionFrames;
         const float fraction = position - static_cast<float>(first);
+        if (interpolation == 2)
+            return buffer[fraction < 0.5f ? first : second];
         if (interpolation == 0)
             return buffer[first] + (buffer[second] - buffer[first]) * fraction;
         const auto previous = (first + regionFrames - 1) % regionFrames;
@@ -330,7 +352,7 @@ class GranularVoice
 
     float AlignPosition(const float* buffer, std::size_t regionFrames,
                         float start, float length, float position,
-                        float pitchRatio, float candidateRatio) const
+                        float pitchRatio, float candidateRatio, bool fullRegion) const
     {
         const Grain* reference = nullptr;
         float bestWeight = 0.0f;
@@ -351,10 +373,14 @@ class GranularVoice
         constexpr int points = 8;
         constexpr int candidatesEachSide = 8;
         float referenceSamples[points];
+        const float referenceLength = reference->fullRegion
+                                    ? static_cast<float>(regionFrames) : length;
+        const float candidateLength = fullRegion ? static_cast<float>(regionFrames) : length;
         for (int i = 0; i < points; ++i)
-            referenceSamples[i] = Read(buffer, regionFrames, start
+            referenceSamples[i] = Read(buffer, regionFrames,
+                (reference->fullRegion ? 0.0f : start)
                 + Wrap(reference->readPosition
-                    + i * 4.0f * pitchRatio * reference->pitchMultiplier, length),
+                    + i * 4.0f * pitchRatio * reference->pitchMultiplier, referenceLength),
                 reference->interpolation);
         const float radius = config_.grainAlignmentMs * sampleRate_ * 0.001f;
         float bestPosition = position;
@@ -364,12 +390,12 @@ class GranularVoice
             const int offset = candidate == 0 ? 0
                              : (candidate + 1) / 2 * (candidate % 2 ? -1 : 1);
             const float candidatePosition = Wrap(position
-                + radius * static_cast<float>(offset) / candidatesEachSide, length);
+                + radius * static_cast<float>(offset) / candidatesEachSide, candidateLength);
             float error = 0.0f;
             for (int i = 0; i < points; ++i)
             {
-                const float sample = Read(buffer, regionFrames, start
-                    + Wrap(candidatePosition + i * 4.0f * candidateRatio, length),
+                const float sample = Read(buffer, regionFrames, (fullRegion ? 0.0f : start)
+                    + Wrap(candidatePosition + i * 4.0f * candidateRatio, candidateLength),
                     config_.interpolation);
                 const float difference = sample - referenceSamples[i];
                 error += difference * difference;
@@ -391,8 +417,14 @@ class GranularVoice
             if (grain.active)
                 continue;
 
-            if (config_.positionSpreadMs > 0.0f)
+            if (config_.grainVolumeSpreadPercent > 0.0f
+                && RandomUnit(volumeRandomState_)
+                    < config_.grainVolumeSpreadPercent * 0.005f)
+                return;
+            const bool fullRegion = config_.positionSpreadMs > 0.0f;
+            if (fullRegion)
             {
+                position += start;
                 positionRandomState_ ^= positionRandomState_ << 13;
                 positionRandomState_ ^= positionRandomState_ >> 17;
                 positionRandomState_ ^= positionRandomState_ << 5;
@@ -408,12 +440,13 @@ class GranularVoice
                                    * config_.pitchSpreadSemitones;
                 pitchMultiplier = std::pow(2.0f, offset / 12.0f);
             }
-            position = Wrap(position, length);
+            position = Wrap(position, fullRegion ? static_cast<float>(regionFrames) : length);
             if (config_.grainAlignmentMs > 0.0f)
                 position = AlignPosition(buffer, regionFrames, start, length,
                                          position, pitchRatio,
-                                         pitchRatio * pitchMultiplier);
+                                         pitchRatio * pitchMultiplier, fullRegion);
             grain = Grain{};
+            grain.fullRegion = fullRegion;
             UpdateFilterCoefficients();
             grain.highPassEnabled = config_.minFrequencyHz > 0.0f;
             grain.lowPassEnabled = config_.maxFrequencyHz > 0.0f;
@@ -435,7 +468,7 @@ class GranularVoice
                 grain.oppositeGain = std::sin(pan);
             }
             grain.interpolation = config_.interpolation;
-            grain.readPosition = Wrap(position, length);
+            grain.readPosition = position;
             grain.phase = 0.0f;
             std::size_t durationSamples = grainDurationSamples_;
             if (config_.grainDurationVariationPercent > 0.0f)
@@ -451,19 +484,25 @@ class GranularVoice
                     2, static_cast<std::size_t>(durationMs * sampleRate_ * 0.001f));
             }
             grain.phaseStep = 1.0f / static_cast<float>(durationSamples);
+            if (grain.windowShape == 7)
+            {
+                grain.edgeFadePhase = std::fmin(0.5f,
+                    sampleRate_ * 0.001f / static_cast<float>(durationSamples));
+                grain.gain *= windowMean_[7] / (1.0f - grain.edgeFadePhase);
+            }
             grain.active = true;
             return;
         }
     }
 
     Grain grains_[MaxGrains]{};
-    float window_[3][WindowSize]{};
+    float window_[WindowCount][WindowSize]{};
     std::size_t grainDurationSamples_ = 0;
     float sampleRate_ = 0.0f;
     GranularConfig config_{};
     float spawnRate_ = GrainDensityHz;
     float gain_ = 1.0f;
-    float windowMean_[3]{};
+    float windowMean_[WindowCount]{};
     float durationGain_ = 1.0f;
     float maximumDurationSamples_ = 0.0f;
     uint32_t randomState_ = 0xA341316Cu;
@@ -478,6 +517,7 @@ class GranularVoice
     float cachedMinFrequencyHz_ = -1.0f;
     float cachedMaxFrequencyHz_ = -1.0f;
     float samplesUntilSpawn_ = 0.0f;
+    float previousSpawnInterval_ = 0.0f;
     bool initialized_ = false;
 };
 }

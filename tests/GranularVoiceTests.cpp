@@ -134,14 +134,14 @@ void TestGranularConfig()
                 && Near(config.grainDurationVariationPercent, 50.0f),
             "configuration reads all quality options");
     const char* invalid[] = {
-        "{\"settings\":{\"grain-duration-ms\":500.01}}",
+        "{\"settings\":{\"grain-duration-ms\":1000.01}}",
         "{\"settings\":{\"grain-duration-variation-percent\":-1}}",
         "{\"settings\":{\"grain-duration-variation-percent\":101}}",
         ("{\"settings\":{\"grain-duration-variation-percent\":0,"
          "\"grain-duration-variation-percent\":1}}"),
         "{\"settings\":{\"overlap\":3.01}}",
         "{\"settings\":{\"interpolation\":1.5}}",
-        "{\"settings\":{\"window-shape\":3}}",
+        "{\"settings\":{\"window-shape\":8}}",
         "{\"settings\":{\"min-frequency-hz\":-1}}",
         "{\"settings\":{\"max-frequency-hz\":24000}}",
         "{\"settings\":{\"min-frequency-hz\":1000,\"max-frequency-hz\":1000}}",
@@ -187,7 +187,7 @@ void TestGrainDurationControls()
             "options begin at USB duration and wait for pickup");
     inputs[Controls::Warp] = 0.7f;
     controls.Update(inputs, false);
-    Require(Near(controls.GetChannel(0).grainDurationMs, 354.5f)
+    Require(Near(controls.GetChannel(0).grainDurationMs, Controls::MapGrainDuration(0.7f))
                 && Near(controls.GetChannel(1).grainDurationMs, 75.0f),
             "crossing duration pickup changes only left");
     controls.Update(inputs, true);
@@ -200,20 +200,20 @@ void TestGrainDurationControls()
                 && controls.ShiftActionTriggeredThisUpdate(),
             "shifted pickup changes only left variation and consumes Shift");
     controls.Update(inputs, false);
-    Require(Near(controls.GetChannel(0).grainDurationMs, 354.5f),
+    Require(Near(controls.GetChannel(0).grainDurationMs, Controls::MapGrainDuration(0.7f)),
             "releasing Shift does not jump duration");
     controls.CycleMode(inputs);
     inputs[Controls::Warp] = 0.0f;
     controls.Update(inputs, false);
     inputs[Controls::Warp] = 0.9f;
     controls.Update(inputs, false);
-    Require(Near(controls.GetChannel(1).grainDurationMs, 451.5f)
-                && Near(controls.GetChannel(0).grainDurationMs, 354.5f),
+    Require(Near(controls.GetChannel(1).grainDurationMs, Controls::MapGrainDuration(0.9f))
+                && Near(controls.GetChannel(0).grainDurationMs, Controls::MapGrainDuration(0.7f)),
             "right screen uses independent duration and pickup");
     inputs[Controls::Warp] = 1.0f;
     controls.Update(inputs, false);
-    Require(Near(controls.GetChannel(1).grainDurationMs, 500.0f),
-            "Warp reaches 500 ms at maximum");
+    Require(Near(controls.GetChannel(1).grainDurationMs, 1000.0f, 0.001f),
+            "Warp reaches 1000 ms at maximum");
 }
 
 void TestPositionControls()
@@ -289,44 +289,44 @@ void TestOverlapAndInterpolationControls()
     controls.Update(inputs, false);
     Require(Near(controls.GetChannel(0).grainOverlap, 2.4f),
             "overlap is unchanged before pickup");
-    inputs[Controls::Mix] = 0.8f;
+    inputs[Controls::Mix] = 0.95f;
     controls.Update(inputs, false);
-    Require(Near(controls.GetChannel(0).grainOverlap, 2.6f)
+    Require(Near(controls.GetChannel(0).grainOverlap, Controls::MapGrainOverlap(0.95f))
                 && Near(controls.GetChannel(1).grainOverlap, 2.4f),
             "overlap pickup updates only left channel");
     controls.Update(inputs, true);
     Require(controls.GetChannel(0).grainInterpolation == 1,
             "holding Shift alone preserves interpolation");
-    inputs[Controls::Mix] = 0.4f;
+    inputs[Controls::Mix] = 0.1f;
     controls.Update(inputs, true);
-    Require(controls.GetChannel(0).grainInterpolation == 0
+    Require(controls.GetChannel(0).grainInterpolation == 1
                 && controls.GetChannel(1).grainInterpolation == 1
                 && controls.ShiftActionTriggeredThisUpdate(),
-            "shifted pickup selects linear only for left channel");
-    inputs[Controls::Mix] = 0.51f;
+            "shifted pickup reaches cubic");
+    inputs[Controls::Mix] = 0.4f;
     controls.Update(inputs, true);
     Require(controls.GetChannel(0).grainInterpolation == 0,
-            "interpolation hysteresis holds linear near center");
-    inputs[Controls::Mix] = 0.6f;
+            "middle range selects linear");
+    inputs[Controls::Mix] = 0.71f;
     controls.Update(inputs, true);
-    Require(controls.GetChannel(0).grainInterpolation == 1,
-            "upper range selects cubic");
-    inputs[Controls::Mix] = 0.49f;
+    Require(controls.GetChannel(0).grainInterpolation == 2,
+            "upper range selects nearest");
+    inputs[Controls::Mix] = 0.65f;
     controls.Update(inputs, true);
-    Require(controls.GetChannel(0).grainInterpolation == 1,
-            "interpolation hysteresis holds cubic near center");
+    Require(controls.GetChannel(0).grainInterpolation == 2,
+            "interpolation hysteresis holds nearest near boundary");
     controls.Update(inputs, false);
-    Require(Near(controls.GetChannel(0).grainOverlap, 2.6f),
+    Require(Near(controls.GetChannel(0).grainOverlap, Controls::MapGrainOverlap(0.95f)),
             "releasing Shift does not jump overlap");
     controls.CycleMode(inputs);
     inputs[Controls::Mix] = 1.0f;
     controls.Update(inputs, false);
     Require(Near(controls.GetChannel(1).grainOverlap, 3.0f)
-                && Near(controls.GetChannel(0).grainOverlap, 2.6f),
+                && Near(controls.GetChannel(0).grainOverlap, Controls::MapGrainOverlap(0.95f)),
             "right screen independently reaches maximum overlap");
     inputs[Controls::Mix] = 0.0f;
     controls.Update(inputs, false);
-    Require(Near(controls.GetChannel(1).grainOverlap, 1.0f),
+    Require(Near(controls.GetChannel(1).grainOverlap, 0.05f),
             "minimum overlap is reachable");
 }
 
@@ -618,37 +618,31 @@ void TestVolumeAndWindowControls()
     controls.Update(inputs, true);
     Require(controls.GetChannel(0).grainWindowShape == 1,
             "Shift alone preserves window shape");
-    inputs[Controls::Reflect] = 0.45f;
+    inputs[Controls::Reflect] = 0.18f;
     controls.Update(inputs, true);
     Require(controls.GetChannel(0).grainWindowShape == 1
                 && controls.ShiftActionTriggeredThisUpdate(),
             "window pickup consumes Shift and retains current shape");
-    inputs[Controls::Reflect] = 0.29f;
+    inputs[Controls::Reflect] = 0.05f;
     controls.Update(inputs, true);
     Require(controls.GetChannel(0).grainWindowShape == 0
                 && controls.GetChannel(1).grainWindowShape == 1,
             "lower region selects Hann on left only");
-    inputs[Controls::Reflect] = 0.35f;
+    inputs[Controls::Reflect] = 0.13f;
     controls.Update(inputs, true);
     Require(controls.GetChannel(0).grainWindowShape == 0,
             "lower boundary has hysteresis");
-    inputs[Controls::Reflect] = 0.65f;
+    inputs[Controls::Reflect] = 0.2f;
     controls.Update(inputs, true);
     Require(controls.GetChannel(0).grainWindowShape == 1,
-            "large movement into upper boundary selects intervening shape");
-    inputs[Controls::Reflect] = 0.29f;
+            "triangle selected after boundary");
+    inputs[Controls::Reflect] = 1.0f;
     controls.Update(inputs, true);
-    inputs[Controls::Reflect] = 0.4f;
+    Require(controls.GetChannel(0).grainWindowShape == 7,
+            "upper region selects square window");
+    inputs[Controls::Reflect] = 0.87f;
     controls.Update(inputs, true);
-    Require(controls.GetChannel(0).grainWindowShape == 1,
-            "middle region selects triangle");
-    inputs[Controls::Reflect] = 0.7f;
-    controls.Update(inputs, true);
-    Require(controls.GetChannel(0).grainWindowShape == 2,
-            "upper region selects square-root Hann");
-    inputs[Controls::Reflect] = 0.65f;
-    controls.Update(inputs, true);
-    Require(controls.GetChannel(0).grainWindowShape == 2,
+    Require(controls.GetChannel(0).grainWindowShape == 7,
             "upper boundary has hysteresis");
     controls.Update(inputs, false);
     Require(Near(controls.GetChannel(0).grainVolumeSpreadPercent, 60.0f),
@@ -665,10 +659,10 @@ void TestVolumeAndWindowControls()
     inputs[Controls::Reflect] = 0.0f;
     controls.Update(inputs, true);
     Require(controls.GetChannel(1).grainWindowShape == 0
-                && controls.GetChannel(0).grainWindowShape == 2,
+                && controls.GetChannel(0).grainWindowShape == 7,
             "right window pickup is independent");
 
-    for (int shape = 0; shape < 3; ++shape)
+    for (int shape = 0; shape < 8; ++shape)
     {
         Controls pickup;
         config.windowShape = shape;
@@ -680,13 +674,13 @@ void TestVolumeAndWindowControls()
             pickup.CycleMode(values);
         pickup.Update(values, false);
         pickup.Update(values, true);
-        values[Controls::Reflect] = (static_cast<float>(shape) + 0.5f) / 3.0f;
+        values[Controls::Reflect] = (static_cast<float>(shape) + 0.5f) / 8.0f;
         pickup.Update(values, true);
         Require(pickup.GetChannel(0).grainWindowShape == shape,
                 "each shape pickup target preserves selected shape");
-        values[Controls::Reflect] = shape == 2 ? 0.0f : 1.0f;
+        values[Controls::Reflect] = shape == 7 ? 0.0f : 1.0f;
         pickup.Update(values, true);
-        Require(pickup.GetChannel(0).grainWindowShape == (shape == 2 ? 0 : 2),
+        Require(pickup.GetChannel(0).grainWindowShape == (shape == 7 ? 0 : 7),
                 "each shape pickup unlocks subsequent selection");
     }
 }
@@ -769,7 +763,12 @@ void TestLiveVolumeAndWindow()
     seed ^= seed << 13;
     seed ^= seed >> 17;
     seed ^= seed << 5;
-    const float gain = 1.0f - static_cast<float>(seed >> 8) * (1.0f / 16777215.0f);
+    const bool dropped = static_cast<float>(seed >> 8) * (1.0f / 16777215.0f) < 0.5f;
+    seed ^= seed << 13;
+    seed ^= seed >> 17;
+    seed ^= seed << 5;
+    const float gain = dropped ? 0.0f
+                     : 1.0f - static_cast<float>(seed >> 8) * (1.0f / 16777215.0f);
     float c = 0.0f;
     a = b = 0.0f;
     double difference = 0.0;
@@ -919,8 +918,8 @@ void TestGrainDurationAudio()
     Require(Near(Voice::VaryDuration(60.0f, 50.0f, 0.0f), 30.0f)
                 && Near(Voice::VaryDuration(60.0f, 50.0f, 0.5f), 60.0f)
                 && Near(Voice::VaryDuration(60.0f, 50.0f, 1.0f), 90.0f)
-                && Near(Voice::VaryDuration(60.0f, 100.0f, 0.0f), 15.0f)
-                && Near(Voice::VaryDuration(500.0f, 100.0f, 1.0f), 500.0f),
+                && Near(Voice::VaryDuration(60.0f, 100.0f, 0.0f), 2.0f)
+                && Near(Voice::VaryDuration(1000.0f, 100.0f, 1.0f), 2000.0f),
             "variation spans the configured range with bounded durations");
     std::vector<float> loop(48000, 0.5f);
     aurora::dsp::GranularVoice reference;
@@ -1034,6 +1033,165 @@ void TestGrainFrequencyFilters()
     config.maxFrequencyHz = 9000.0f;
     aurora::dsp::GranularVoice voice;
     Require(!voice.Initialize(16000, config), "cutoff at or above Nyquist is rejected");
+}
+
+void TestCreativeGrainControls()
+{
+    using Controls = aurora::dsp::KarmaControlState;
+    using Voice = aurora::dsp::GranularVoice;
+    Require(Near(Controls::MapGrainDuration(0.0f), 2.0f)
+                && Near(Controls::MapGrainDuration(1.0f), 1000.0f, 0.001f)
+                && Near(Controls::MapGrainDuration(0.5f), std::sqrt(2000.0f), 0.001f)
+                && Near(Controls::GrainDurationPickup(60.0f),
+                        std::log(30.0f) / std::log(500.0f))
+                && Near(Controls::MapGrainOverlap(0.0f), 0.05f)
+                && Near(Controls::MapGrainOverlap(0.5f), 0.25f)
+                && Near(Controls::MapGrainOverlap(1.0f), 3.0f)
+                && Near(Controls::GrainOverlapPickup(0.05f), 0.0f)
+                && Near(Controls::GrainOverlapPickup(0.25f), 0.5f)
+                && Near(Controls::GrainOverlapPickup(3.0f), 1.0f),
+            "creative controls reach required ranges and pickup positions");
+    aurora::dsp::GranularConfig config;
+    Require(config.Parse("{\"settings\":{\"grain-duration-ms\":2,\"overlap\":0.05,"
+                         "\"interpolation\":2,\"window-shape\":7}}")
+                && config.IsValid()
+                && !config.Parse("{\"settings\":{\"grain-duration-ms\":1.99}}")
+                && !config.Parse("{\"settings\":{\"overlap\":0.049}}")
+                && !config.Parse("{\"settings\":{\"interpolation\":3}}"),
+            "creative config accepts endpoints and rejects out of bounds");
+
+    constexpr int sampleRate = 48000;
+    constexpr int duration = 960;
+    std::vector<float> loop(sampleRate, 0.5f);
+    for (float overlap : {0.05f, 0.25f})
+    {
+        config = aurora::dsp::GranularConfig{};
+        config.grainDurationMs = 20.0f;
+        config.overlap = overlap;
+        config.windowShape = 7;
+        Voice voice;
+        Require(voice.Initialize(sampleRate, config), "sparse voice initializes");
+        float phase = 0.0f;
+        const int interval = overlap < 0.1f ? duration * 20 : duration * 4;
+        for (int i = 0; i < interval + duration; ++i)
+        {
+            const float sample = voice.Process(loop.data(), loop.size(), 0, loop.size(),
+                                               phase, 1, 1);
+            if (i == 0 || (i > duration + 2 && i < interval - 1))
+                Require(std::fabs(sample) < 0.00001f, "sparse overlap produces silence");
+            if (i == duration / 2 || i == interval + duration / 2)
+                Require(sample > 0.49f && sample < 0.53f,
+                        "sparse grain level is not boosted by gap length");
+        }
+    }
+
+    config.overlap = 0.05f;
+    Voice transition;
+    Require(transition.Initialize(sampleRate, config), "sparse transition initializes");
+    float transitionPhase = 0.0f;
+    for (int i = 0; i < duration + 40; ++i)
+        transition.Process(loop.data(), loop.size(), 0, loop.size(), transitionPhase, 1, 1);
+    transition.SetOverlapAndInterpolation(3.0f, 0);
+    bool relaunched = false;
+    for (int i = 0; i < duration / 2; ++i)
+        relaunched |= transition.Process(loop.data(), loop.size(), 0, loop.size(),
+                                         transitionPhase, 1, 1) > 0.01f;
+    Require(relaunched, "sparse-to-dense transition does not wait for stale interval");
+
+    config.overlap = 1.0f;
+    Voice square;
+    Require(square.Initialize(sampleRate, config), "square window initializes");
+    float squarePhase = 0.0f;
+    for (int i = 0; i <= 48; ++i)
+    {
+        const float sample = square.Process(loop.data(), loop.size(), 0, loop.size(),
+                                            squarePhase, 1, 1);
+        if (i == 0)
+            Require(std::fabs(sample) < 0.00001f, "square fade starts at zero");
+        if (i == 24)
+            Require(sample > 0.24f && sample < 0.28f, "square fade reaches half at 0.5 ms");
+        if (i == 48)
+            Require(sample > 0.49f && sample < 0.53f, "square fade reaches full at 1 ms");
+    }
+
+    config.grainDurationMs = 20.0f;
+    config.overlap = 1.0f;
+    config.windowShape = 7;
+    config.grainVolumeSpreadPercent = 100.0f;
+    Voice random;
+    Require(random.Initialize(sampleRate, config), "drop voice initializes");
+    float phase = 0.0f;
+    int silent = 0;
+    for (int i = 0; i < duration * 200; ++i)
+    {
+        const float sample = random.Process(loop.data(), loop.size(), 0, loop.size(),
+                                            phase, 1, 1);
+        if (i % duration == duration / 2 && sample == 0.0f)
+            ++silent;
+    }
+    Require(silent > 70 && silent < 130, "maximum volume spread drops about half of grains");
+
+    config = aurora::dsp::GranularConfig{};
+    config.grainDurationMs = 20.0f;
+    config.overlap = 1.0f;
+    config.windowShape = 7;
+    Voice plain, scatter;
+    Require(plain.Initialize(sampleRate, config), "plain scatter reference initializes");
+    config.positionSpreadMs = 250.0f;
+    Require(scatter.Initialize(sampleRate, config), "scatter voice initializes");
+    std::fill(loop.begin(), loop.end(), 0.75f);
+    std::fill(loop.begin(), loop.begin() + 242, 0.0f);
+    float a = 0, b = 0;
+    double scatterEnergy = 0.0;
+    for (int i = 0; i < 10000; ++i)
+    {
+        const float p = plain.Process(loop.data(), loop.size(), 0, 240, a, 1, 1);
+        const float s = scatter.Process(loop.data(), loop.size(), 0, 240, b, 1, 1);
+        Require(std::fabs(p) < 0.00001f, "unscattered grains remain in selected loop");
+        scatterEnergy += std::fabs(s);
+    }
+    Require(scatterEnergy > 1000.0, "scattered grains read outside the selected loop");
+
+    config.positionSpreadMs = 0.0f;
+    config.windowShape = 7;
+    config.grainDurationMs = 20.0f;
+    std::vector<float> ramp(48000);
+    for (std::size_t i = 0; i < ramp.size(); ++i)
+        ramp[i] = static_cast<float>(i % 16) / 16.0f;
+    Voice linear, nearest;
+    config.interpolation = 0;
+    Require(linear.Initialize(sampleRate, config), "linear comparison initializes");
+    config.interpolation = 2;
+    Require(nearest.Initialize(sampleRate, config), "nearest comparison initializes");
+    a = b = 0.0f;
+    double interpolationDifference = 0.0;
+    for (int i = 0; i < 5000; ++i)
+    {
+        const float x = linear.Process(ramp.data(), ramp.size(), 0, ramp.size(), a, 0, 0.5f);
+        const float y = nearest.Process(ramp.data(), ramp.size(), 0, ramp.size(), b, 0, 0.5f);
+        interpolationDifference += std::fabs(x - y);
+    }
+    Require(interpolationDifference > 50.0, "nearest interpolation changes fractional reads");
+
+    for (int shape = 0; shape < 8; ++shape)
+    {
+        config.interpolation = 0;
+        config.windowShape = shape;
+        Voice window;
+        Require(window.Initialize(sampleRate, config), "creative window initializes");
+        float p = 0.0f;
+        double mean = 0.0;
+        for (int i = 0; i < duration * 4; ++i)
+        {
+            const float sample = window.Process(loop.data(), loop.size(), 500, loop.size(),
+                                                p, 1, 1);
+            Require(std::isfinite(sample), "creative window output is finite");
+            if (i >= duration * 2)
+                mean += sample;
+        }
+        Require(mean / (duration * 2) > 0.65 && mean / (duration * 2) < 0.85,
+                "each creative window retains normalized mean");
+    }
 }
 
 void TestFrequencyOptionsControls()
@@ -1998,6 +2156,7 @@ int main()
     TestPositionAudio();
     TestGrainDurationAudio();
     TestGrainFrequencyFilters();
+    TestCreativeGrainControls();
     TestFrequencyOptionsControls();
     TestLiveFrequencyChanges();
     TestFrequencyStereoRouting();
