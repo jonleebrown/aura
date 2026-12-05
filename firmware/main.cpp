@@ -1,7 +1,10 @@
 #include "aurora.h"
+#include "aurora/dsp/BootUsbWait.h"
 #include "aurora/dsp/KarmaControlState.h"
 #include "aurora/dsp/RecordingCapture.h"
 #include "aurora/dsp/ScreenButtonGate.h"
+#include "aurora/dsp/ShiftHoldReset.h"
+#include "aurora/dsp/StartupAudioFade.h"
 #include "aurora/dsp/StereoLooper.h"
 #include "LoopWavStore.h"
 
@@ -38,6 +41,7 @@ float loopBufferRight[maxLoopSamples] DSY_SDRAM_BSS;
 float repeatBufferLeft[maxRepeatSamples] DSY_SDRAM_BSS;
 float repeatBufferRight[maxRepeatSamples] DSY_SDRAM_BSS;
 aurora::dsp::StereoLooper looper;
+aurora::dsp::StartupAudioFade startupAudioFade(sampleRate);
 aurora::dsp::KarmaControlState controlState;
 volatile bool recording_status = false;
 volatile bool erasing_status = false;
@@ -49,6 +53,14 @@ float filtered_control_inputs[aurora::dsp::KarmaControlState::ControlCount]{};
 bool control_input_filter_initialized = false;
 bool shift_consumed = false;
 bool shift_button_was_pressed = false;
+#if defined(KARMA_GRANULAR_EXPERIMENT)
+aurora::dsp::ShiftHoldReset shiftHoldReset;
+float resetControlAnchor[aurora::dsp::KarmaControlState::ControlCount]{};
+float resetKnobAnchor[aurora::dsp::KarmaControlState::ControlCount]{};
+float resetCvAnchor[aurora::dsp::KarmaControlState::ControlCount]{};
+volatile bool resetConfirmationPending = false;
+volatile bool resetCountdownPending = false;
+#endif
 aurora::dsp::RecordingCapture recordingCapture;
 aurora::dsp::ScreenButtonGate screenButtonGate;
 LoopWavStore loopWavStore;
@@ -75,14 +87,17 @@ bool LoadGranularConfig(aurora::dsp::GranularConfig& config)
     hardware.PrepareMedia(nullptr, OnBootUsbDisconnect, OnBootUsbActive);
     const uint32_t started = HAL_GetTick();
     bool valid = true;
-    while ((!bootUsbActive || !usb.GetReady())
-           && HAL_GetTick() - started < 2500)
+    aurora::dsp::BootUsbWait wait;
+    while (true)
     {
         if (usb.Process() != USBHostHandle::Result::OK)
         {
             valid = false;
             break;
         }
+        if (!wait.ShouldWait(HAL_GetTick() - started, usb.GetPresent(),
+                             bootUsbActive && usb.GetReady()))
+            break;
         System::Delay(10);
     }
     if (valid && (!bootUsbActive || !usb.GetReady()) && usb.GetPresent())
@@ -506,6 +521,7 @@ void UpdateModeIndicator()
     const auto mode = controlState.GetMode();
     mode_indicator = mode == ControlState::Mode::Left ? 0x01
                    : mode == ControlState::Mode::Right ? 0x02
+                   : mode == ControlState::Mode::BothOptions ? 0x0c
                    : mode == ControlState::Mode::LeftOptions ? 0x04
                    : mode == ControlState::Mode::RightOptions ? 0x08
                                                        : 0x03;
@@ -543,12 +559,42 @@ void UpdateChannelLeds()
     const bool rightSelected = (mode_indicator & 0x02U) != 0;
     const bool leftLoopRestart = now < loop_end_pulse_until[0];
     const bool rightLoopRestart = now < loop_end_pulse_until[1];
-    const bool leftOptions = mode_indicator == 0x04;
-    const bool rightOptions = mode_indicator == 0x08;
+    const bool leftOptions = (mode_indicator & 0x04U) != 0;
+    const bool rightOptions = (mode_indicator & 0x08U) != 0;
+#if defined(KARMA_GRANULAR_EXPERIMENT)
+    static uint32_t resetConfirmationStarted = 0;
+    static bool resetConfirmationActive = false;
+    static uint32_t resetCountdownStarted = 0;
+    static bool resetCountdownActive = false;
+    const uint32_t interruptState = __get_PRIMASK();
+    __disable_irq();
+    const bool resetPending = resetConfirmationPending;
+    const bool countdownPending = resetCountdownPending;
+    resetConfirmationPending = false;
+    resetCountdownPending = false;
+    __set_PRIMASK(interruptState);
+    if (resetPending)
+    {
+        resetConfirmationStarted = now;
+        resetConfirmationActive = true;
+    }
+    if (countdownPending)
+    {
+        resetCountdownStarted = now;
+        resetCountdownActive = true;
+    }
+    if (resetCountdownActive && now - resetCountdownStarted >= 120)
+        resetCountdownActive = false;
+    if (resetConfirmationActive && now - resetConfirmationStarted >= 700)
+        resetConfirmationActive = false;
+    const bool resetConfirmation = resetConfirmationActive || resetCountdownActive;
+#else
+    const bool resetConfirmation = false;
+#endif
     hardware.SetLed(LED_1, leftOptions ? 1.0f : 0.0f,
                     leftSelected || leftOptions ? 1.0f : 0.0f, 0.0f);
-    hardware.SetLed(LED_2, 0.0f, leftLoopRestart ? 1.0f : 0.0f, 0.0f);
-    hardware.SetLed(LED_3, 0.0f, 0.0f, rightLoopRestart ? 1.0f : 0.0f);
+    hardware.SetLed(LED_2, 0.0f, leftLoopRestart || resetConfirmation ? 1.0f : 0.0f, 0.0f);
+    hardware.SetLed(LED_3, 0.0f, 0.0f, rightLoopRestart || resetConfirmation ? 1.0f : 0.0f);
     hardware.SetLed(LED_4, rightOptions ? 1.0f : 0.0f, 0.0f,
                     rightSelected ? 1.0f : 0.0f);
 }
@@ -564,10 +610,19 @@ void AudioCallback(AudioHandle::InputBuffer input,
             output[0][frame] = input[0][frame];
             output[1][frame] = input[1][frame];
         }
+        startupAudioFade.Process(output[0], output[1], frameCount);
         return;
     }
     storage_audio_quiesced = false;
     hardware.ProcessAllControls();
+    const float movementKnobs[ControlState::ControlCount] = {
+        hardware.GetKnobValue(KNOB_WARP), hardware.GetKnobValue(KNOB_TIME),
+        hardware.GetKnobValue(KNOB_BLUR), hardware.GetKnobValue(KNOB_REFLECT),
+        hardware.GetKnobValue(KNOB_ATMOSPHERE), hardware.GetKnobValue(KNOB_MIX)};
+    const float movementCv[ControlState::ControlCount] = {
+        hardware.GetCvValue(CV_WARP), hardware.GetCvValue(CV_TIME),
+        hardware.GetCvValue(CV_BLUR), hardware.GetCvValue(CV_REFLECT),
+        hardware.GetCvValue(CV_ATMOSPHERE), hardware.GetCvValue(CV_MIX)};
     const float rawControlInputs[ControlState::ControlCount] = {
         ReadControl(KNOB_WARP, CV_WARP),
         ReadControl(KNOB_TIME, CV_TIME),
@@ -627,13 +682,43 @@ void AudioCallback(AudioHandle::InputBuffer input,
     controlState.Update(controlInputs,
                         shiftHeld,
                         hardware.GetKnobValue(KNOB_BLUR),
-                        hardware.GetKnobValue(KNOB_MIX));
+                        hardware.GetKnobValue(KNOB_MIX),
+                        movementKnobs, movementCv);
     if (controlState.ShiftActionTriggeredThisUpdate()
         || shiftRecordActive
         || fullErase
         || (controlState.IsOptionsScreen() && shiftHeld
             && (rawRecordHeld || rawEraseHeld)))
         shift_consumed = true;
+
+#if defined(KARMA_GRANULAR_EXPERIMENT)
+    if (shiftHeld && !shift_button_was_pressed)
+        for (std::size_t control = 0; control < ControlState::ControlCount; ++control)
+        {
+            resetControlAnchor[control] = rawControlInputs[control];
+            resetKnobAnchor[control] = movementKnobs[control];
+            resetCvAnchor[control] = movementCv[control];
+        }
+    bool resetActivity = shift_consumed || rawRecordHeld || rawEraseHeld;
+    if (shiftHeld)
+        for (std::size_t control = 0; control < ControlState::ControlCount; ++control)
+            if (std::fabs(rawControlInputs[control] - resetControlAnchor[control]) > 0.02f
+                || std::fabs(movementKnobs[control] - resetKnobAnchor[control]) > 0.02f
+                || std::fabs(movementCv[control] - resetCvAnchor[control]) > 0.02f)
+                resetActivity = true;
+    if (shiftHeld && resetActivity)
+        shift_consumed = true;
+    const uint32_t resetNow = HAL_GetTick();
+    const bool resetTriggered = shiftHoldReset.Update(shiftHeld, resetActivity, resetNow);
+    if (shiftHoldReset.TakePulse())
+        resetCountdownPending = true;
+    if (resetTriggered)
+    {
+        controlState.ResetGranularSettings(controlInputs);
+        shift_consumed = true;
+        resetConfirmationPending = true;
+    }
+#endif
 
     if (!shiftHeld && shift_button_was_pressed)
     {
@@ -667,13 +752,20 @@ void AudioCallback(AudioHandle::InputBuffer input,
     {
         const auto& controls = controlState.GetChannel(channel);
         looper.SetGranularDuration(channel, controls.grainDurationMs,
-                                   controls.grainDurationVariationPercent);
-        looper.SetGranularPositionOptions(channel, controls.positionSpreadMs,
-                                          controls.grainAlignmentMs);
+                                   controls.grainDurationVariationPercent,
+                                   controls.grainDurationChancePercent);
+        const float alignment = controls.grainAlignmentEnabled ? controls.grainAlignmentMs : 0.0f;
+        if (controls.positionSpreadUsesLoopFraction)
+            looper.SetGranularPositionOptionsLoopFraction(channel,
+                controls.positionSpreadLoopFraction, alignment, controls.positionSpreadChancePercent);
+        else
+            looper.SetGranularPositionOptions(channel, controls.positionSpreadMs, alignment,
+                                             controls.positionSpreadChancePercent);
         looper.SetGranularOverlapAndInterpolation(channel, controls.grainOverlap,
-                                                  controls.grainInterpolation);
-        looper.SetGranularPitchAndStereoSpread(channel, controls.pitchSpreadSemitones,
-                                               controls.stereoSpreadPercent);
+                                                  controls.grainInterpolation,
+                                                  controls.grainOverlapJitterPercent);
+        looper.SetGranularPitchSpread(channel, controls.pitchSpreadSemitones,
+                                      controls.pitchSpreadChancePercent);
         looper.SetGranularVolumeAndWindow(channel, controls.grainVolumeSpreadPercent,
                                          controls.grainWindowShape);
         looper.SetGranularFrequencyRange(channel, controls.minFrequencyHz,
@@ -687,6 +779,7 @@ void AudioCallback(AudioHandle::InputBuffer input,
                         frameCount,
                         leftParameters,
                         rightParameters);
+    startupAudioFade.Process(output[0], output[1], frameCount);
     if (looper.TakeClearCompleted())
     {
         workingLoopSamples = 0;

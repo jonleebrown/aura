@@ -17,6 +17,7 @@ class KarmaControlState
         Left,
         Right,
         Both,
+        BothOptions,
         LeftOptions,
         RightOptions
     };
@@ -53,12 +54,18 @@ class KarmaControlState
         float inputRecordLevel = 0.8f;
         float grainDurationMs = 60.0f;
         float grainDurationVariationPercent = 0.0f;
+        float grainDurationChancePercent = 0.0f;
         float positionSpreadMs = 0.0f;
-        float grainAlignmentMs = 0.0f;
+        float positionSpreadLoopFraction = 0.0f;
+        bool positionSpreadUsesLoopFraction = false;
+        float positionSpreadChancePercent = 0.0f;
+        float grainAlignmentMs = 2.0f;
+        bool grainAlignmentEnabled = true;
         float grainOverlap = 2.0f;
+        float grainOverlapJitterPercent = 0.0f;
         int grainInterpolation = 0;
-        float pitchSpreadSemitones = 0.0f;
-        float stereoSpreadPercent = 0.0f;
+        float pitchSpreadSemitones = 12.0f;
+        float pitchSpreadChancePercent = 0.0f;
         float grainVolumeSpreadPercent = 0.0f;
         int grainWindowShape = 0;
         float minFrequencyHz = 0.0f;
@@ -126,25 +133,31 @@ class KarmaControlState
 
     static float MapGrainDuration(float control)
     {
-        return 2.0f * std::pow(500.0f, Clamp(control));
+        return 5.0f * std::pow(200.0f, Clamp(control));
     }
 
     static float GrainDurationPickup(float durationMs)
     {
-        return Clamp(std::log(durationMs / 2.0f) / std::log(500.0f));
+        return Clamp(std::log(durationMs / 5.0f) / std::log(200.0f));
     }
 
     static float MapGrainOverlap(float control)
     {
         control = Clamp(control);
         return control <= 0.5f ? 0.05f + 0.4f * control
-                               : 0.25f + 5.5f * (control - 0.5f);
+                               : 0.25f + 9.5f * (control - 0.5f);
+    }
+
+    static float MapPositionSpreadLoopFraction(float control)
+    {
+        control = Clamp(control);
+        return control * control * control;
     }
 
     static float GrainOverlapPickup(float overlap)
     {
         return overlap <= 0.25f ? (overlap - 0.05f) / 0.4f
-                                : 0.5f + (overlap - 0.25f) / 5.5f;
+                                : 0.5f + (overlap - 0.25f) / 9.5f;
     }
 
     static float MapGrainFrequency(float control, bool highPass)
@@ -196,6 +209,8 @@ class KarmaControlState
             channels_[0].controls[control] = Clamp(inputs[control]);
             channels_[1].controls[control] = Clamp(inputs[control]);
             lrLatch_[control] = Clamp(inputs[control]);
+            movementKnob_[control] = movementAnchorKnob_[control] = Clamp(inputs[control]);
+            movementCv_[control] = movementAnchorCv_[control] = 0.0f;
         }
         channels_[0].pan = 0.0f;
         channels_[1].pan = 1.0f;
@@ -207,7 +222,9 @@ class KarmaControlState
     void Update(const float (&inputs)[ControlCount],
                 bool shiftHeld,
                 float blurKnobValue = -1.0f,
-                float mixKnobValue = -1.0f)
+                float mixKnobValue = -1.0f,
+                const float* movementKnobs = nullptr,
+                const float* movementCv = nullptr)
     {
         shiftActionTriggeredThisUpdate_ = false;
         const float physicalBlur = blurKnobValue < 0.0f
@@ -221,15 +238,24 @@ class KarmaControlState
             return;
         }
 
+        separateMovementSources_ = movementKnobs != nullptr && movementCv != nullptr;
+        for (std::size_t control = 0; control < ControlCount; ++control)
+        {
+            movementKnob_[control] = separateMovementSources_
+                                   ? movementKnobs[control] : Clamp(inputs[control]);
+            movementCv_[control] = separateMovementSources_ ? movementCv[control] : 0.0f;
+        }
+        if (shiftHeld != shiftWasHeld_)
+            ArmMovement();
+
         if (IsOptionsScreen())
         {
-            const std::size_t channel = mode_ == Mode::LeftOptions ? 0 : 1;
             if (shiftHeld && !shiftWasHeld_)
                 for (std::size_t control = 0; control < ControlCount; ++control)
                     shiftLatch_[control] = Clamp(inputs[control]);
             if (shiftHeld)
                 for (std::size_t control = 0; control < ControlCount; ++control)
-                    if (std::fabs(Clamp(inputs[control]) - shiftLatch_[control]) > 0.02f)
+                    if (HasMoved(control))
                         shiftActionTriggeredThisUpdate_ = true;
             if (shiftHeld != optionShiftHeld_)
             {
@@ -248,142 +274,111 @@ class KarmaControlState
                 optionAtmosphereApplied_ = -1.0f;
                 optionShiftHeld_ = shiftHeld;
             }
-            const float current = Clamp(inputs[Warp]);
-            const float target = shiftHeld
-                               ? channels_[channel].grainDurationVariationPercent / 100.0f
-                               : GrainDurationPickup(channels_[channel].grainDurationMs);
-            if (optionWarpPickup_
-                && CrossesPickup(optionWarpPrevious_, current, target))
-                optionWarpPickup_ = false;
-            optionWarpPrevious_ = current;
-            if (!optionWarpPickup_
-                && (!shiftHeld || std::fabs(current - shiftLatch_[Warp]) > 0.02f))
-            {
-                if (shiftHeld)
-                    channels_[channel].grainDurationVariationPercent = current * 100.0f;
-                else
-                    channels_[channel].grainDurationMs = MapGrainDuration(current);
-            }
-            const float blur = Clamp(inputs[Blur]);
-            const float blurTarget = shiftHeld
-                                   ? channels_[channel].grainAlignmentMs / 10.0f
-                                   : channels_[channel].positionSpreadMs / 250.0f;
-            if (optionBlurPickup_
-                && CrossesPickup(optionBlurPrevious_, blur, blurTarget))
-                optionBlurPickup_ = false;
-            optionBlurPrevious_ = blur;
-            if (!optionBlurPickup_
-                && (!shiftHeld || std::fabs(blur - shiftLatch_[Blur]) > 0.02f))
-            {
-                if (shiftHeld)
-                    channels_[channel].grainAlignmentMs = blur * 10.0f;
-                else
-                    channels_[channel].positionSpreadMs = blur * 250.0f;
-            }
-            const float mix = Clamp(inputs[Mix]);
-            const float mixTarget = shiftHeld
-                                  ? (channels_[channel].grainInterpolation == 1 ? 1.0f / 6.0f
-                                     : channels_[channel].grainInterpolation == 0 ? 0.5f
-                                     : 5.0f / 6.0f)
-                                  : GrainOverlapPickup(channels_[channel].grainOverlap);
-            if (optionMixPickup_
-                && CrossesPickup(optionMixPrevious_, mix, mixTarget))
-                optionMixPickup_ = false;
-            optionMixPrevious_ = mix;
-            if (!optionMixPickup_
-                && (!shiftHeld || std::fabs(mix - shiftLatch_[Mix]) > 0.02f))
-            {
-                if (!shiftHeld)
-                    channels_[channel].grainOverlap = MapGrainOverlap(mix);
-                else
-                {
-                    int& interpolation = channels_[channel].grainInterpolation;
-                    if (mix < 1.0f / 3.0f - 0.03f)
-                        interpolation = 1;
-                    else if (mix > 2.0f / 3.0f + 0.03f)
-                        interpolation = 2;
-                    else if ((interpolation == 1 && mix > 1.0f / 3.0f + 0.03f)
-                             || (interpolation == 2 && mix < 2.0f / 3.0f - 0.03f))
-                        interpolation = 0;
-                }
-            }
-            const float time = Clamp(inputs[Time]);
-            const float timeTarget = shiftHeld
-                                   ? channels_[channel].stereoSpreadPercent / 100.0f
-                                   : channels_[channel].pitchSpreadSemitones / 12.0f;
-            if (optionTimePickup_
-                && CrossesPickup(optionTimePrevious_, time, timeTarget))
-                optionTimePickup_ = false;
-            optionTimePrevious_ = time;
-            if (!optionTimePickup_
-                && (!shiftHeld || std::fabs(time - shiftLatch_[Time]) > 0.02f))
-            {
-                if (shiftHeld)
-                    channels_[channel].stereoSpreadPercent = time * 100.0f;
-                else
-                    channels_[channel].pitchSpreadSemitones = time * 12.0f;
-            }
-            const float reflect = Clamp(inputs[Reflect]);
-            const float reflectTarget = shiftHeld
-                                      ? (static_cast<float>(channels_[channel].grainWindowShape)
-                                         + 0.5f) / 8.0f
-                                      : channels_[channel].grainVolumeSpreadPercent / 100.0f;
-            if (optionReflectPickup_
-                && CrossesPickup(optionReflectPrevious_, reflect, reflectTarget))
-                optionReflectPickup_ = false;
-            optionReflectPrevious_ = reflect;
-            if (!optionReflectPickup_
-                && (!shiftHeld || std::fabs(reflect - shiftLatch_[Reflect]) > 0.02f))
-            {
-                if (!shiftHeld)
-                    channels_[channel].grainVolumeSpreadPercent = reflect * 100.0f;
-                else
-                {
-                    int& shape = channels_[channel].grainWindowShape;
-                    constexpr float deadband = 0.01f;
-                    while (shape < 7 && reflect > (shape + 1) / 8.0f + deadband)
-                        ++shape;
-                    while (shape > 0 && reflect < shape / 8.0f - deadband)
-                        --shape;
-                }
-            }
+            const bool warpActive = MovementActivated(optionWarpPickup_, HasMoved(Warp));
+            const bool blurActive = MovementActivated(optionBlurPickup_, HasMoved(Blur));
+            const bool mixActive = MovementActivated(optionMixPickup_, HasMoved(Mix));
+            const bool timeActive = MovementActivated(optionTimePickup_, HasMoved(Time));
+            const bool reflectActive = MovementActivated(optionReflectPickup_, HasMoved(Reflect));
             const float atmosphere = Clamp(inputs[Atmosphere]);
-            auto& options = channels_[channel];
-            const float frequencyTarget = optionAtmospherePickup_
-                ? GrainFrequencyPickup(shiftHeld ? options.minFrequencyHz
-                                                 : options.maxFrequencyHz, shiftHeld)
-                : 0.0f;
-            if (optionAtmospherePickup_
-                && CrossesPickup(optionAtmospherePrevious_, atmosphere, frequencyTarget))
-                optionAtmospherePickup_ = false;
-            optionAtmospherePrevious_ = atmosphere;
-            if (!optionAtmospherePickup_
-                && atmosphere != optionAtmosphereApplied_
-                && (!shiftHeld || std::fabs(atmosphere - shiftLatch_[Atmosphere]) > 0.02f))
-            {
+            const bool atmosphereActive =
+                MovementActivated(optionAtmospherePickup_, HasMoved(Atmosphere))
+                && atmosphere != optionAtmosphereApplied_;
+            if (atmosphereActive)
                 optionAtmosphereApplied_ = atmosphere;
-                float frequency = MapGrainFrequency(atmosphere, shiftHeld);
-                if (shiftHeld)
+            for (std::size_t channel = 0; channel < 2; ++channel)
+            {
+                if (mode_ != Mode::BothOptions
+                    && channel != (mode_ == Mode::LeftOptions ? 0U : 1U))
+                    continue;
+                auto& options = channels_[channel];
+                const float current = Clamp(inputs[Warp]);
+                if (warpActive)
                 {
-                    if (frequency > 0.0f && options.maxFrequencyHz > 0.0f
-                        && frequency >= options.maxFrequencyHz)
+                    if (shiftHeld)
                     {
-                        frequency = std::nextafter(options.maxFrequencyHz, 0.0f);
-                        if (frequency == 0.0f)
-                            frequency = options.minFrequencyHz;
+                        options.grainDurationVariationPercent = current * 100.0f;
+                        options.grainDurationChancePercent = current * 100.0f;
                     }
-                    options.minFrequencyHz = frequency;
+                    else
+                        options.grainDurationMs = MapGrainDuration(current);
                 }
-                else
+                const float blur = Clamp(inputs[Blur]);
+                if (blurActive)
                 {
-                    if (frequency > 0.0f && options.minFrequencyHz > 0.0f
-                        && frequency <= options.minFrequencyHz)
+                    if (shiftHeld)
                     {
-                        frequency = std::nextafter(options.minFrequencyHz, 24000.0f);
-                        if (frequency >= 24000.0f)
-                            frequency = options.maxFrequencyHz;
+                        options.positionSpreadLoopFraction = MapPositionSpreadLoopFraction(blur);
+                        options.positionSpreadUsesLoopFraction = true;
                     }
-                    options.maxFrequencyHz = frequency;
+                    else
+                    {
+                        options.positionSpreadChancePercent = blur * 100.0f;
+                        if (blur > 0.52f)
+                            options.grainAlignmentEnabled = false;
+                        else if (blur < 0.48f)
+                            options.grainAlignmentEnabled = true;
+                        else if (mode_ == Mode::BothOptions && channel == 1)
+                            options.grainAlignmentEnabled = channels_[0].grainAlignmentEnabled;
+                    }
+                }
+                const float mix = Clamp(inputs[Mix]);
+                if (mixActive)
+                {
+                    if (!shiftHeld)
+                        options.grainOverlap = MapGrainOverlap(mix);
+                    else
+                        options.grainOverlapJitterPercent = mix * 100.0f;
+                }
+                const float time = Clamp(inputs[Time]);
+                if (timeActive)
+                {
+                    if (shiftHeld)
+                        options.pitchSpreadSemitones = std::floor(time * 36.0f + 0.5f);
+                    else
+                        options.pitchSpreadChancePercent = time * 100.0f;
+                }
+                const float reflect = Clamp(inputs[Reflect]);
+                if (reflectActive)
+                {
+                    if (!shiftHeld)
+                        options.grainVolumeSpreadPercent = reflect * 100.0f;
+                    else
+                    {
+                        int& shape = options.grainWindowShape;
+                        if (mode_ == Mode::BothOptions && channel == 1)
+                            shape = channels_[0].grainWindowShape;
+                        constexpr float deadband = 0.01f;
+                        while (shape < 7 && reflect > (shape + 1) / 8.0f + deadband)
+                            ++shape;
+                        while (shape > 0 && reflect < shape / 8.0f - deadband)
+                            --shape;
+                    }
+                }
+                if (atmosphereActive)
+                {
+                    float frequency = MapGrainFrequency(atmosphere, shiftHeld);
+                    if (shiftHeld)
+                    {
+                        if (frequency > 0.0f && options.maxFrequencyHz > 0.0f
+                            && frequency >= options.maxFrequencyHz)
+                        {
+                            frequency = std::nextafter(options.maxFrequencyHz, 0.0f);
+                            if (frequency == 0.0f)
+                                frequency = options.minFrequencyHz;
+                        }
+                        options.minFrequencyHz = frequency;
+                    }
+                    else
+                    {
+                        if (frequency > 0.0f && options.minFrequencyHz > 0.0f
+                            && frequency <= options.minFrequencyHz)
+                        {
+                            frequency = std::nextafter(options.minFrequencyHz, 24000.0f);
+                            if (frequency >= 24000.0f)
+                                frequency = options.maxFrequencyHz;
+                        }
+                        options.maxFrequencyHz = frequency;
+                    }
                 }
             }
             shiftWasHeld_ = shiftHeld;
@@ -401,56 +396,41 @@ class KarmaControlState
             shiftedRecordLevel_ = false;
             for (std::size_t control = 0; control < ControlCount; ++control)
                 shiftLatch_[control] = Clamp(inputs[control]);
-            if (granularControlsEnabled_)
-            {
-                for (std::size_t channel = 0; channel < 2; ++channel)
-                    recordPickupPending_[channel] = true;
-                recordPickupPrevious_ = Clamp(inputs[Mix]);
-            }
         }
         if (!shiftHeld && shiftWasHeld_ && granularControlsEnabled_)
         {
             for (std::size_t control = 0; control < ControlCount; ++control)
-                if ((control == Mix && shiftedRecordLevel_)
-                    || std::fabs(Clamp(inputs[control]) - shiftLatch_[control]) > 0.02f)
-                {
-                    for (std::size_t channel = 0; channel < 2; ++channel)
-                        if (IsChannelActive(channel))
-                            playbackPickupPending_[channel][control] = true;
-                    playbackPickupPrevious_[control] = Clamp(inputs[control]);
-                }
+            {
+                for (std::size_t channel = 0; channel < 2; ++channel)
+                    if (IsChannelActive(channel))
+                        playbackPickupPending_[channel][control] = true;
+                playbackPickupPrevious_[control] = Clamp(inputs[control]);
+            }
         }
         shiftWasHeld_ = shiftHeld;
 
         if (granularControlsEnabled_ && shiftHeld)
         {
-            if (std::fabs(physicalMix - shiftMixKnobAnchor_) > 0.02f
-                || std::fabs(Clamp(inputs[Mix]) - shiftLatch_[Mix]) > 0.02f)
+            if (std::fabs(physicalMix - shiftMixKnobAnchor_) > 0.02f || HasMoved(Mix))
                 shiftedRecordLevel_ = true;
             const float current = Clamp(inputs[Mix]);
             for (std::size_t channel = 0; channel < 2; ++channel)
                 if (IsChannelActive(channel))
                 {
-                    const float level = channels_[channel].inputRecordLevel;
-                    const float target = level <= 0.0f ? 0.0f
-                                       : level >= 1.0f ? 1.0f
-                                       : 0.01f + level * 0.98f;
-                    if (recordPickupPending_[channel]
-                        && ApproachesPickup(recordPickupPrevious_, current, target))
-                        recordPickupPending_[channel] = false;
-                    if (shiftedRecordLevel_ && !recordPickupPending_[channel])
+                    if (shiftedRecordLevel_)
                         channels_[channel].inputRecordLevel = MapMix(current);
                 }
             if (shiftedRecordLevel_)
             {
                 shiftActionTriggeredThisUpdate_ = true;
             }
-            recordPickupPrevious_ = current;
         }
 
         if (shiftHeld && !shiftWindowModeToggled_
-            && (std::fabs(Clamp(inputs[Warp]) - shiftLatch_[Warp]) > 0.02f
-                || std::fabs(Clamp(inputs[Time]) - shiftLatch_[Time]) > 0.02f))
+            && (granularControlsEnabled_
+                ? (HasMoved(Warp) || HasMoved(Time))
+                : (std::fabs(Clamp(inputs[Warp]) - shiftLatch_[Warp]) > 0.02f
+                   || std::fabs(Clamp(inputs[Time]) - shiftLatch_[Time]) > 0.02f)))
         {
             windowUpdateMode_ = windowUpdateMode_ == WindowUpdateMode::Smooth
                               ? WindowUpdateMode::Jump
@@ -460,7 +440,8 @@ class KarmaControlState
         }
 
         if (shiftHeld && !shiftBlurSpeedModeToggled_
-            && std::fabs(physicalBlur - shiftBlurKnobAnchor_) > 0.02f)
+            && (granularControlsEnabled_ ? HasMoved(Blur)
+                                         : std::fabs(physicalBlur - shiftBlurKnobAnchor_) > 0.02f))
         {
             blurSpeedMode_ = blurSpeedMode_ == BlurSpeedMode::Continuous
                            ? BlurSpeedMode::Quantized
@@ -479,14 +460,11 @@ class KarmaControlState
                     {
                         if (!IsChannelActive(channel))
                             continue;
-                        if (playbackPickupPending_[channel][control]
-                            && ApproachesPickup(playbackPickupPrevious_[control], current,
-                                                channels_[channel].controls[control]))
+                        if (playbackPickupPending_[channel][control] && HasMoved(control))
                             playbackPickupPending_[channel][control] = false;
                         if (!playbackPickupPending_[channel][control])
                             channels_[channel].controls[control] = current;
                     }
-                playbackPickupPrevious_[control] = current;
             }
             return;
         }
@@ -531,6 +509,7 @@ class KarmaControlState
 
     void CycleMode(const float (&inputs)[ControlCount])
     {
+        ArmMovementForPage(inputs);
         if (mode_ == Mode::Both)
         {
             mode_ = Mode::Left;
@@ -538,47 +517,34 @@ class KarmaControlState
         else if (mode_ == Mode::Left)
             mode_ = Mode::Right;
         else if (granularControlsEnabled_ && mode_ == Mode::Right)
-        {
+            mode_ = Mode::BothOptions;
+        else if (mode_ == Mode::BothOptions)
             mode_ = Mode::LeftOptions;
-            optionWarpPickup_ = true;
-            optionWarpPrevious_ = Clamp(inputs[Warp]);
-            optionBlurPickup_ = true;
-            optionBlurPrevious_ = Clamp(inputs[Blur]);
-            optionMixPickup_ = true;
-            optionMixPrevious_ = Clamp(inputs[Mix]);
-            optionTimePickup_ = true;
-            optionTimePrevious_ = Clamp(inputs[Time]);
-            optionReflectPickup_ = true;
-            optionReflectPrevious_ = Clamp(inputs[Reflect]);
-            optionAtmospherePickup_ = true;
-            optionAtmospherePrevious_ = Clamp(inputs[Atmosphere]);
-            optionAtmosphereApplied_ = -1.0f;
-            optionShiftHeld_ = false;
-        }
         else if (mode_ == Mode::LeftOptions)
-        {
             mode_ = Mode::RightOptions;
-            optionWarpPickup_ = true;
-            optionWarpPrevious_ = Clamp(inputs[Warp]);
-            optionBlurPickup_ = true;
-            optionBlurPrevious_ = Clamp(inputs[Blur]);
-            optionMixPickup_ = true;
-            optionMixPrevious_ = Clamp(inputs[Mix]);
-            optionTimePickup_ = true;
-            optionTimePrevious_ = Clamp(inputs[Time]);
-            optionReflectPickup_ = true;
-            optionReflectPrevious_ = Clamp(inputs[Reflect]);
-            optionAtmospherePickup_ = true;
-            optionAtmospherePrevious_ = Clamp(inputs[Atmosphere]);
-            optionAtmosphereApplied_ = -1.0f;
-            optionShiftHeld_ = false;
-        }
         else
         {
             mode_ = Mode::Both;
             SaveCombinedBase();
             for (std::size_t control = 0; control < ControlCount; ++control)
                 lrLatch_[control] = Clamp(inputs[control]);
+        }
+        if (IsOptionsScreen())
+        {
+            optionWarpPickup_ = true;
+            optionWarpPrevious_ = Clamp(inputs[Warp]);
+            optionBlurPickup_ = true;
+            optionBlurPrevious_ = Clamp(inputs[Blur]);
+            optionMixPickup_ = true;
+            optionMixPrevious_ = Clamp(inputs[Mix]);
+            optionTimePickup_ = true;
+            optionTimePrevious_ = Clamp(inputs[Time]);
+            optionReflectPickup_ = true;
+            optionReflectPrevious_ = Clamp(inputs[Reflect]);
+            optionAtmospherePickup_ = true;
+            optionAtmospherePrevious_ = Clamp(inputs[Atmosphere]);
+            optionAtmosphereApplied_ = -1.0f;
+            optionShiftHeld_ = false;
         }
         if (granularControlsEnabled_ && !IsOptionsScreen())
             for (std::size_t control = 0; control < ControlCount; ++control)
@@ -593,7 +559,8 @@ class KarmaControlState
     Mode GetMode() const { return mode_; }
     bool IsOptionsScreen() const
     {
-        return mode_ == Mode::LeftOptions || mode_ == Mode::RightOptions;
+        return mode_ == Mode::BothOptions || mode_ == Mode::LeftOptions
+            || mode_ == Mode::RightOptions;
     }
     WindowUpdateMode GetWindowUpdateMode() const { return windowUpdateMode_; }
     BlurSpeedMode GetBlurSpeedMode() const { return blurSpeedMode_; }
@@ -607,21 +574,60 @@ class KarmaControlState
     }
     void SetGranularDefaults(const GranularConfig& config)
     {
+        granularDefaults_ = config;
         for (auto& channel : channels_)
         {
             channel.grainDurationMs = config.grainDurationMs;
             channel.grainDurationVariationPercent = config.grainDurationVariationPercent;
+            channel.grainDurationChancePercent = config.grainDurationChancePercent;
             channel.positionSpreadMs = config.positionSpreadMs;
+            channel.positionSpreadLoopFraction = 0.0f;
+            channel.positionSpreadUsesLoopFraction = false;
+            channel.positionSpreadChancePercent = config.positionSpreadChancePercent;
             channel.grainAlignmentMs = config.grainAlignmentMs;
+            channel.grainAlignmentEnabled = config.positionSpreadChancePercent <= 50.0f;
             channel.grainOverlap = config.overlap;
+            channel.grainOverlapJitterPercent = config.overlapJitterPercent;
             channel.grainInterpolation = config.interpolation;
             channel.pitchSpreadSemitones = config.pitchSpreadSemitones;
-            channel.stereoSpreadPercent = config.stereoSpreadPercent;
+            channel.pitchSpreadChancePercent = config.pitchSpreadChancePercent;
             channel.grainVolumeSpreadPercent = config.grainVolumeSpreadPercent;
             channel.grainWindowShape = config.windowShape;
             channel.minFrequencyHz = config.minFrequencyHz;
             channel.maxFrequencyHz = config.maxFrequencyHz;
         }
+    }
+    void ResetGranularSettings(const float (&inputs)[ControlCount])
+    {
+        ArmMovementForPage(inputs);
+        SetGranularDefaults(granularDefaults_);
+        windowUpdateMode_ = WindowUpdateMode::Smooth;
+        blurSpeedMode_ = BlurSpeedMode::Continuous;
+        for (auto& channel : channels_)
+        {
+            channel.controls[Warp] = 0.0f;
+            channel.controls[Time] = 1.0f;
+            channel.controls[Blur] = 0.83f;
+            channel.controls[Reflect] = 0.5f;
+        }
+        for (std::size_t control = 0; control < ControlCount; ++control)
+        {
+            const float current = Clamp(inputs[control]);
+            playbackPickupPrevious_[control] = current;
+            shiftLatch_[control] = current;
+            for (std::size_t channel = 0; channel < 2; ++channel)
+                playbackPickupPending_[channel][control] = true;
+        }
+        optionWarpPickup_ = optionBlurPickup_ = optionMixPickup_ = true;
+        optionTimePickup_ = optionReflectPickup_ = optionAtmospherePickup_ = true;
+        optionWarpPrevious_ = Clamp(inputs[Warp]);
+        optionBlurPrevious_ = Clamp(inputs[Blur]);
+        optionMixPrevious_ = Clamp(inputs[Mix]);
+        optionTimePrevious_ = Clamp(inputs[Time]);
+        optionReflectPrevious_ = Clamp(inputs[Reflect]);
+        optionAtmospherePrevious_ = Clamp(inputs[Atmosphere]);
+        optionAtmosphereApplied_ = -1.0f;
+        SaveCombinedBase();
     }
     bool IsChannelActive(std::size_t channel) const
     {
@@ -633,25 +639,40 @@ class KarmaControlState
     const Channel& GetChannel(std::size_t index) const { return channels_[index]; }
 
   private:
+    GranularConfig granularDefaults_{};
     static float Clamp(float value)
     {
         return value < 0.0f ? 0.0f : value > 1.0f ? 1.0f : value;
     }
 
-    static bool CrossesPickup(float previous, float current, float target)
+    static bool MovementActivated(bool& pending, bool moved)
     {
-        return current == target || previous == target
-            || (previous < target && current >= target)
-            || (previous > target && current <= target)
-            || (target == 0.0f && current <= 0.01f && current < previous)
-            || (target == 1.0f && current >= 0.99f && current > previous);
+        if (pending && moved)
+            pending = false;
+        return !pending;
     }
 
-    static bool ApproachesPickup(float previous, float current, float target)
+    bool HasMoved(std::size_t control) const
     {
-        return CrossesPickup(previous, current, target)
-            || (std::fabs(current - target) <= 0.01f
-                && std::fabs(current - target) < std::fabs(previous - target));
+        return std::fabs(movementKnob_[control] - movementAnchorKnob_[control]) > 0.02f
+            || std::fabs(movementCv_[control] - movementAnchorCv_[control]) > 0.02f;
+    }
+
+    void ArmMovement()
+    {
+        for (std::size_t control = 0; control < ControlCount; ++control)
+        {
+            movementAnchorKnob_[control] = movementKnob_[control];
+            movementAnchorCv_[control] = movementCv_[control];
+        }
+    }
+
+    void ArmMovementForPage(const float (&inputs)[ControlCount])
+    {
+        if (!separateMovementSources_)
+            for (std::size_t control = 0; control < ControlCount; ++control)
+                movementKnob_[control] = Clamp(inputs[control]);
+        ArmMovement();
     }
 
     static bool IsSecondary(std::size_t control)
@@ -739,6 +760,11 @@ class KarmaControlState
     Channel shiftBase_[2]{};
     float lrLatch_[ControlCount]{};
     float shiftLatch_[ControlCount]{};
+    float movementKnob_[ControlCount]{};
+    float movementCv_[ControlCount]{};
+    float movementAnchorKnob_[ControlCount]{};
+    float movementAnchorCv_[ControlCount]{};
+    bool separateMovementSources_ = false;
     Mode mode_ = Mode::Both;
     bool initialized_ = false;
     bool shiftWasHeld_ = false;
@@ -767,8 +793,6 @@ class KarmaControlState
     float optionAtmosphereApplied_ = -1.0f;
     bool playbackPickupPending_[2][ControlCount]{};
     float playbackPickupPrevious_[ControlCount]{};
-    bool recordPickupPending_[2]{};
-    float recordPickupPrevious_ = 0.0f;
 };
 }
 }

@@ -94,7 +94,8 @@ class StereoLooper
         if (initialized)
         {
             granularVoices_[1].SetPositionSeed(0x9E3779B9u);
-            granularVoices_[1].SetSpreadSeeds(0xD1B54A35u, 0x94D049BBu);
+            granularVoices_[1].SetRhythmSeeds(0x43F6A887u, 0xC2B2AE35u);
+            granularVoices_[1].SetPitchSeed(0xD1B54A35u);
             granularVoices_[1].SetVolumeSeed(0x68E31DA4u);
         }
         return initialized;
@@ -111,27 +112,36 @@ class StereoLooper
     }
 
     void SetGranularDuration(std::size_t channel, float durationMs,
-                             float variationPercent)
+                             float variationPercent, float chancePercent)
     {
         granularVoices_[channel].SetDuration(durationMs, variationPercent);
+        granularVoices_[channel].SetDurationChance(chancePercent);
     }
 
     void SetGranularPositionOptions(std::size_t channel, float spreadMs,
-                                    float alignmentMs)
+                                    float alignmentMs, float chancePercent)
     {
-        granularVoices_[channel].SetPositionOptions(spreadMs, alignmentMs);
+        granularVoices_[channel].SetPositionOptions(spreadMs, alignmentMs, chancePercent);
+    }
+
+    void SetGranularPositionOptionsLoopFraction(std::size_t channel, float fraction,
+                                                float alignmentMs, float chancePercent)
+    {
+        granularVoices_[channel].SetPositionOptionsLoopFraction(fraction, alignmentMs,
+                                                                chancePercent);
     }
 
     void SetGranularOverlapAndInterpolation(std::size_t channel, float overlap,
-                                             int interpolation)
+                                             int interpolation, float jitterPercent)
     {
         granularVoices_[channel].SetOverlapAndInterpolation(overlap, interpolation);
+        granularVoices_[channel].SetOverlapJitter(jitterPercent);
     }
 
-    void SetGranularPitchAndStereoSpread(std::size_t channel, float semitones,
-                                         float percent)
+    void SetGranularPitchSpread(std::size_t channel, float semitones,
+                                float chancePercent)
     {
-        granularVoices_[channel].SetPitchAndStereoSpread(semitones, percent);
+        granularVoices_[channel].SetPitchSpread(semitones, chancePercent);
     }
 
     void SetGranularVolumeAndWindow(std::size_t channel, float percent, int windowShape)
@@ -385,6 +395,7 @@ class StereoLooper
         float currentStart = 0.0f;
         float currentLength = 0.0f;
         float currentRegionLength = 0.0f;
+        float smoothStartTarget = 0.0f;
         bool initializedWindow = false;
         bool recording = false;
         bool recordingFromStart = false;
@@ -412,6 +423,7 @@ class StereoLooper
     static constexpr float eraseFadeInSamples = 144.0f;
     static constexpr std::size_t jumpFadeSamples = 240;
     static constexpr float jumpWindowChangeThreshold = 0.00125f;
+    static constexpr float smoothStartHoldFraction = 0.0005f;
     static constexpr float readSlipMaxSamples = 8.0f;
     static constexpr float readSlipPhaseStep = 0.0000654498469498f;
 
@@ -546,6 +558,7 @@ class StereoLooper
         if (!state.initializedWindow)
         {
             state.currentStart = targetStart;
+            state.smoothStartTarget = targetStart;
             state.currentLength = targetLength;
             state.currentRegionLength = targetRegionLength;
             state.initializedWindow = true;
@@ -553,6 +566,7 @@ class StereoLooper
         else if (stoppingRecording)
         {
             state.currentStart = targetStart;
+            state.smoothStartTarget = targetStart;
             state.currentLength = targetLength;
             state.currentRegionLength = targetRegionLength;
             if (parameters.finishRecordAtFullWindow)
@@ -564,13 +578,24 @@ class StereoLooper
         {
             if (parameters.windowUpdateMode == WindowUpdateMode::Smooth)
             {
-                state.windowFadePhase = ChannelState::WindowFadePhase::Idle;
-                state.windowFadeSamples = 0;
+                if (state.windowFadePhase == ChannelState::WindowFadePhase::Out)
+                {
+                    state.windowFadePhase = ChannelState::WindowFadePhase::In;
+                    state.windowFadeSamples = jumpFadeSamples - state.windowFadeSamples;
+                }
                 if (targetLength == 0.0f)
+                {
                     state.currentLength = 0.0f;
+                    state.smoothStartTarget = targetStart;
+                }
                 else
                 {
-                    state.currentStart += (targetStart - state.currentStart)
+                    if (granular == nullptr
+                        || (targetStart == 0.0f && state.smoothStartTarget != 0.0f)
+                        || std::fabs(targetStart - state.smoothStartTarget)
+                            > std::fmax(2.0f, targetRegionLength * smoothStartHoldFraction))
+                        state.smoothStartTarget = targetStart;
+                    state.currentStart += (state.smoothStartTarget - state.currentStart)
                                         / windowSlewSamples;
                     state.currentLength += (targetLength - state.currentLength)
                                          / windowSlewSamples;
@@ -580,15 +605,17 @@ class StereoLooper
             else
             {
                 const float changeThreshold =
-                    granular != nullptr ? 1.0f
-                    : std::fmax(1.0f, targetRegionLength * jumpWindowChangeThreshold);
+                    std::fmax(1.0f, targetRegionLength * jumpWindowChangeThreshold);
+                const float lengthThreshold =
+                    std::fmax(1.0f, std::fmin(changeThreshold,
+                        std::fmin(targetLength, state.currentLength) * 0.01f));
                 const bool targetChanged =
                     std::fabs(targetStart - state.currentStart) > changeThreshold
-                    || std::fabs(targetLength - state.currentLength) > changeThreshold
+                    || std::fabs(targetLength - state.currentLength) > lengthThreshold
                     || std::fabs(targetRegionLength - state.currentRegionLength)
                            > changeThreshold;
                 if (targetChanged
-                    && state.windowFadePhase != ChannelState::WindowFadePhase::Out)
+                    && state.windowFadePhase == ChannelState::WindowFadePhase::Idle)
                 {
                     state.windowFadePhase = ChannelState::WindowFadePhase::Out;
                     state.windowFadeSamples = 0;
@@ -599,6 +626,7 @@ class StereoLooper
         if (startingRecording && parameters.recordFromStart)
         {
             state.currentStart = targetStart;
+            state.smoothStartTarget = targetStart;
             state.currentLength = targetLength;
             state.currentRegionLength = targetRegionLength;
             state.phase = 0.0f;
@@ -647,6 +675,7 @@ class StereoLooper
             && !state.recordingFromStart)
         {
             state.currentStart = targetStart;
+            state.smoothStartTarget = targetStart;
             state.currentLength = targetLength;
             state.currentRegionLength = targetRegionLength;
             state.recordStartPhase = 0.0f;
@@ -741,8 +770,7 @@ class StereoLooper
             state.eraseGain = std::fmax(targetEraseGain,
                                         state.eraseGain - eraseGainStep);
         float windowTransitionGain = 1.0f;
-        if (parameters.windowUpdateMode == WindowUpdateMode::Jump
-            && !state.recording)
+        if (!state.recording)
         {
             if (state.windowFadePhase == ChannelState::WindowFadePhase::Out)
                 windowTransitionGain = 1.0f
@@ -826,8 +854,7 @@ class StereoLooper
         }
         state.erased = eraseNow;
 
-        if (parameters.windowUpdateMode == WindowUpdateMode::Jump
-            && !state.recording
+        if (!state.recording
             && state.windowFadePhase != ChannelState::WindowFadePhase::Idle)
         {
             ++state.windowFadeSamples;
@@ -836,6 +863,7 @@ class StereoLooper
                 if (state.windowFadePhase == ChannelState::WindowFadePhase::Out)
                 {
                     state.currentStart = targetStart;
+                    state.smoothStartTarget = targetStart;
                     state.currentLength = targetLength;
                     state.currentRegionLength = targetRegionLength;
                     state.windowFadePhase = ChannelState::WindowFadePhase::In;

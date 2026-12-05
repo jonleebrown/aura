@@ -1,6 +1,7 @@
 #pragma once
 
 #include "aurora/dsp/GranularConfig.h"
+#include "aurora/dsp/GrainPitch.h"
 
 #include <algorithm>
 #include <cmath>
@@ -30,6 +31,9 @@ class GranularVoice
 
         sampleRate_ = static_cast<float>(sampleRate);
         config_ = config;
+        positionSpreadUsesLoopFraction_ = false;
+        if (config.positionSpreadChancePercent > 50.0f)
+            config_.grainAlignmentMs = 0.0f;
         UpdateDuration(config.grainDurationMs, config.grainDurationVariationPercent);
         cachedMinFrequencyHz_ = -1.0f;
         cachedMaxFrequencyHz_ = -1.0f;
@@ -73,11 +77,32 @@ class GranularVoice
             UpdateDuration(durationMs, variationPercent);
     }
 
-    void SetPositionOptions(float spreadMs, float alignmentMs)
+    void SetDurationChance(float chancePercent)
+    {
+        if (chancePercent != config_.grainDurationChancePercent)
+        {
+            config_.grainDurationChancePercent = chancePercent;
+            UpdateDuration(config_.grainDurationMs, config_.grainDurationVariationPercent);
+        }
+    }
+
+    void SetPositionOptions(float spreadMs, float alignmentMs, float chancePercent)
     {
         config_.positionSpreadMs = spreadMs;
+        positionSpreadUsesLoopFraction_ = false;
         config_.grainAlignmentMs = alignmentMs;
+        config_.positionSpreadChancePercent = chancePercent;
     }
+
+    void SetPositionOptionsLoopFraction(float fraction, float alignmentMs, float chancePercent)
+    {
+        positionSpreadLoopFraction_ = fraction;
+        positionSpreadUsesLoopFraction_ = true;
+        config_.grainAlignmentMs = alignmentMs;
+        config_.positionSpreadChancePercent = chancePercent;
+    }
+
+    void SetOverlapJitter(float percent) { config_.overlapJitterPercent = percent; }
 
     void SetOverlapAndInterpolation(float overlap, int interpolation)
     {
@@ -87,17 +112,21 @@ class GranularVoice
     }
 
     void SetPositionSeed(uint32_t seed) { positionRandomState_ = seed; }
-
-    void SetSpreadSeeds(uint32_t pitchSeed, uint32_t stereoSeed)
+    void SetRhythmSeeds(uint32_t durationSeed, uint32_t jitterSeed)
     {
-        pitchRandomState_ = pitchSeed;
-        stereoRandomState_ = stereoSeed;
+        randomState_ = durationSeed;
+        jitterRandomState_ = jitterSeed;
     }
 
-    void SetPitchAndStereoSpread(float semitones, float percent)
+    void SetPitchSeed(uint32_t pitchSeed)
+    {
+        pitchRandomState_ = pitchSeed;
+    }
+
+    void SetPitchSpread(float semitones, float chancePercent)
     {
         config_.pitchSpreadSemitones = semitones;
-        config_.stereoSpreadPercent = percent;
+        config_.pitchSpreadChancePercent = chancePercent;
     }
 
     void SetVolumeAndWindow(float percent, int windowShape)
@@ -154,12 +183,16 @@ class GranularVoice
         {
             Spawn(buffer, regionFrames, start, phase * length, length, pitchRatio,
                   gain_ * durationGain_ * (spawnIntervalSamples / nominalInterval));
-            samplesUntilSpawn_ += spawnIntervalSamples;
+            float interval = spawnIntervalSamples;
+            if (config_.overlapJitterPercent > 0.0f)
+                interval *= 1.0f + (2.0f * RandomUnit(jitterRandomState_) - 1.0f)
+                                  * config_.overlapJitterPercent * 0.01f;
+            samplesUntilSpawn_ += std::max(1.0f, std::max(interval,
+                                                         maximumDurationSamples_ / 15.0f));
         }
         samplesUntilSpawn_ -= 1.0f;
 
         float output = 0.0f;
-        float opposite = 0.0f;
         for (auto& grain : grains_)
         {
             if (!grain.active)
@@ -209,8 +242,7 @@ class GranularVoice
             }
             grain.filterInitialized = true;
             const float contribution = sample * envelope * grain.gain;
-            output += contribution * grain.homeGain;
-            opposite += contribution * grain.oppositeGain;
+            output += contribution;
 
             grain.readPosition = Wrap(grain.readPosition
                 + pitchRatio * grain.pitchMultiplier, grainLength);
@@ -221,8 +253,6 @@ class GranularVoice
 
         phase = Wrap(phase + speed / length, 1.0f);
         const float speedGain = std::max(1.0f, std::fabs(speed));
-        if (oppositeOutput != nullptr)
-            *oppositeOutput = opposite / speedGain;
         return output / speedGain;
     }
 
@@ -234,8 +264,6 @@ class GranularVoice
         float phaseStep = 0.0f;
         float gain = 1.0f;
         float pitchMultiplier = 1.0f;
-        float homeGain = 1.0f;
-        float oppositeGain = 0.0f;
         float edgeFadePhase = 0.0f;
         int interpolation = 0;
         int windowShape = 0;
@@ -262,6 +290,11 @@ class GranularVoice
         state ^= state >> 17;
         state ^= state << 5;
         return static_cast<float>(state >> 8) * (1.0f / 16777215.0f);
+    }
+
+    static bool Chance(float percent, uint32_t& state)
+    {
+        return percent >= 100.0f || (percent > 0.0f && RandomUnit(state) < percent * 0.01f);
     }
 
     void UpdateFilterCoefficients()
@@ -317,8 +350,11 @@ class GranularVoice
             const float above = std::fmax(0.0f, high - 2000.0f);
             mean += (below * below - above * above) / (2.0f * width);
         }
+        mean = durationMs + (mean - durationMs) * config_.grainDurationChancePercent * 0.01f;
         durationGain_ = durationMs / mean;
-        maximumDurationSamples_ = std::fmin(2000.0f, high) * sampleRate_ * 0.001f;
+        maximumDurationSamples_ = (config_.grainDurationChancePercent > 0.0f
+                                  ? std::fmin(2000.0f, high) : durationMs)
+                                 * sampleRate_ * 0.001f;
     }
 
     static float Wrap(float position, float length)
@@ -421,7 +457,11 @@ class GranularVoice
                 && RandomUnit(volumeRandomState_)
                     < config_.grainVolumeSpreadPercent * 0.005f)
                 return;
-            const bool fullRegion = config_.positionSpreadMs > 0.0f;
+            const float spreadSamples = positionSpreadUsesLoopFraction_
+                ? positionSpreadLoopFraction_ * static_cast<float>(regionFrames)
+                : config_.positionSpreadMs * sampleRate_ * 0.001f;
+            const bool fullRegion = spreadSamples > 0.0f
+                && Chance(config_.positionSpreadChancePercent, positionRandomState_);
             if (fullRegion)
             {
                 position += start;
@@ -431,20 +471,26 @@ class GranularVoice
                 const float unit = static_cast<float>(positionRandomState_ >> 8)
                                  * (1.0f / 16777215.0f);
                 position += (2.0f * unit - 1.0f)
-                          * config_.positionSpreadMs * sampleRate_ * 0.001f;
-            }
-            float pitchMultiplier = 1.0f;
-            if (config_.pitchSpreadSemitones > 0.0f)
-            {
-                const float offset = (2.0f * RandomUnit(pitchRandomState_) - 1.0f)
-                                   * config_.pitchSpreadSemitones;
-                pitchMultiplier = std::pow(2.0f, offset / 12.0f);
+                          * spreadSamples;
             }
             position = Wrap(position, fullRegion ? static_cast<float>(regionFrames) : length);
             if (config_.grainAlignmentMs > 0.0f)
                 position = AlignPosition(buffer, regionFrames, start, length,
-                                         position, pitchRatio,
-                                         pitchRatio * pitchMultiplier, fullRegion);
+                                         position, pitchRatio, pitchRatio, fullRegion);
+            float pitchMultiplier = 1.0f;
+            const int range = static_cast<int>(std::floor(config_.pitchSpreadSemitones));
+            if (range > 0 && Chance(config_.pitchSpreadChancePercent, pitchRandomState_))
+            {
+                const int midi = config_.pitchScale == 0 ? 0
+                    : GrainPitch::DetectMidi(buffer, regionFrames,
+                        fullRegion ? 0.0f : start,
+                        fullRegion ? static_cast<float>(regionFrames) : length,
+                        position, sampleRate_, pitchRatio);
+                const int offset = GrainPitch::SelectOffset(
+                    midi, config_.pitchRoot, config_.pitchScale, range,
+                    RandomUnit(pitchRandomState_));
+                pitchMultiplier = std::pow(2.0f, static_cast<float>(offset) / 12.0f);
+            }
             grain = Grain{};
             grain.fullRegion = fullRegion;
             UpdateFilterCoefficients();
@@ -455,23 +501,17 @@ class GranularVoice
             grain.lowPassFeed = lowPassFeed_;
             grain.lowPassFeedback = lowPassFeedback_;
             grain.gain = gain;
-            if (config_.grainVolumeSpreadPercent > 0.0f)
+            if (Chance(config_.grainVolumeSpreadPercent, volumeRandomState_))
                 grain.gain *= 1.0f - config_.grainVolumeSpreadPercent * 0.01f
                                    * RandomUnit(volumeRandomState_);
             grain.windowShape = config_.windowShape;
             grain.pitchMultiplier = pitchMultiplier;
-            if (config_.stereoSpreadPercent > 0.0f)
-            {
-                const float pan = RandomUnit(stereoRandomState_)
-                                * config_.stereoSpreadPercent * 0.01f * pi * 0.5f;
-                grain.homeGain = std::cos(pan);
-                grain.oppositeGain = std::sin(pan);
-            }
             grain.interpolation = config_.interpolation;
             grain.readPosition = position;
             grain.phase = 0.0f;
             std::size_t durationSamples = grainDurationSamples_;
-            if (config_.grainDurationVariationPercent > 0.0f)
+            if (config_.grainDurationVariationPercent > 0.0f
+                && Chance(config_.grainDurationChancePercent, randomState_))
             {
                 randomState_ ^= randomState_ << 13;
                 randomState_ ^= randomState_ >> 17;
@@ -506,9 +546,9 @@ class GranularVoice
     float durationGain_ = 1.0f;
     float maximumDurationSamples_ = 0.0f;
     uint32_t randomState_ = 0xA341316Cu;
+    uint32_t jitterRandomState_ = 0x6C8E9CF5u;
     uint32_t positionRandomState_ = 0xC8013EA4u;
     uint32_t pitchRandomState_ = 0xAD90777Du;
-    uint32_t stereoRandomState_ = 0x7E95761Eu;
     uint32_t volumeRandomState_ = 0xB5297A4Du;
     float highPassFeed_ = 0.0f;
     float highPassFeedback_ = 0.0f;
@@ -518,6 +558,8 @@ class GranularVoice
     float cachedMaxFrequencyHz_ = -1.0f;
     float samplesUntilSpawn_ = 0.0f;
     float previousSpawnInterval_ = 0.0f;
+    float positionSpreadLoopFraction_ = 0.0f;
+    bool positionSpreadUsesLoopFraction_ = false;
     bool initialized_ = false;
 };
 }

@@ -13,12 +13,17 @@ struct GranularConfig
 {
     float grainDurationMs = 60.0f;
     float grainDurationVariationPercent = 0.0f;
+    float grainDurationChancePercent = 0.0f;
     float positionSpreadMs = 0.0f;
-    float grainAlignmentMs = 0.0f;
-    float pitchSpreadSemitones = 0.0f;
-    float stereoSpreadPercent = 0.0f;
+    float positionSpreadChancePercent = 0.0f;
+    float grainAlignmentMs = 2.0f;
+    float pitchSpreadSemitones = 12.0f;
+    float pitchSpreadChancePercent = 0.0f;
+    int pitchRoot = 0;
+    int pitchScale = 0;
     float grainVolumeSpreadPercent = 0.0f;
     float overlap = 2.0f;
+    float overlapJitterPercent = 0.0f;
     int interpolation = 0;
     int windowShape = 0;
     float minFrequencyHz = 0.0f;
@@ -31,17 +36,24 @@ struct GranularConfig
             && std::isfinite(grainDurationVariationPercent)
             && grainDurationVariationPercent >= 0.0f
             && grainDurationVariationPercent <= 100.0f
+            && std::isfinite(grainDurationChancePercent)
+            && grainDurationChancePercent >= 0.0f && grainDurationChancePercent <= 100.0f
             && std::isfinite(positionSpreadMs) && positionSpreadMs >= 0.0f
             && positionSpreadMs <= 250.0f
+            && std::isfinite(positionSpreadChancePercent)
+            && positionSpreadChancePercent >= 0.0f && positionSpreadChancePercent <= 100.0f
             && std::isfinite(grainAlignmentMs) && grainAlignmentMs >= 0.0f
             && grainAlignmentMs <= 10.0f
             && std::isfinite(pitchSpreadSemitones) && pitchSpreadSemitones >= 0.0f
-            && pitchSpreadSemitones <= 12.0f
-            && std::isfinite(stereoSpreadPercent) && stereoSpreadPercent >= 0.0f
-            && stereoSpreadPercent <= 100.0f
+            && pitchSpreadSemitones <= 36.0f
+            && std::isfinite(pitchSpreadChancePercent) && pitchSpreadChancePercent >= 0.0f
+            && pitchSpreadChancePercent <= 100.0f
+            && pitchRoot >= 0 && pitchRoot <= 11 && pitchScale >= 0 && pitchScale <= 4
             && std::isfinite(grainVolumeSpreadPercent)
             && grainVolumeSpreadPercent >= 0.0f && grainVolumeSpreadPercent <= 100.0f
-            && std::isfinite(overlap) && overlap >= 0.05f && overlap <= 3.0f
+            && std::isfinite(overlap) && overlap >= 0.05f && overlap <= 5.0f
+            && std::isfinite(overlapJitterPercent)
+            && overlapJitterPercent >= 0.0f && overlapJitterPercent <= 100.0f
             && interpolation >= 0 && interpolation <= 2
             && windowShape >= 0 && windowShape <= 7
             && std::isfinite(minFrequencyHz)
@@ -91,6 +103,18 @@ struct GranularConfig
                 bit = 1024;
             else if (Key(cursor, "grain-volume-spread-percent"))
                 bit = 2048;
+            else if (Key(cursor, "grain-duration-chance-percent"))
+                bit = 4096;
+            else if (Key(cursor, "position-spread-chance-percent"))
+                bit = 8192;
+            else if (Key(cursor, "overlap-jitter-percent"))
+                bit = 16384;
+            else if (Key(cursor, "pitch-spread-chance-percent"))
+                bit = 32768;
+            else if (Key(cursor, "pitch-root"))
+                bit = 65536;
+            else if (Key(cursor, "pitch-scale"))
+                bit = 131072;
             else
                 return false;
             if ((seen & bit) || !Consume(cursor, ':'))
@@ -128,9 +152,30 @@ struct GranularConfig
             else if (bit == 512)
                 parsed.pitchSpreadSemitones = value;
             else if (bit == 1024)
-                parsed.stereoSpreadPercent = value;
-            else
+            {
+                if (value != 0.0f)
+                    return false;
+            }
+            else if (bit == 2048)
                 parsed.grainVolumeSpreadPercent = value;
+            else if (bit == 4096)
+                parsed.grainDurationChancePercent = value;
+            else if (bit == 8192)
+                parsed.positionSpreadChancePercent = value;
+            else if (bit == 16384)
+                parsed.overlapJitterPercent = value;
+            else if (bit == 32768)
+                parsed.pitchSpreadChancePercent = value;
+            else if (bit == 65536 || bit == 131072)
+            {
+                if (value < 0.0f || value > (bit == 65536 ? 11.0f : 4.0f)
+                    || value != std::floor(value))
+                    return false;
+                if (bit == 65536)
+                    parsed.pitchRoot = static_cast<int>(value);
+                else
+                    parsed.pitchScale = static_cast<int>(value);
+            }
             SkipSpace(cursor);
             if (*cursor != ',')
                 break;
@@ -142,6 +187,13 @@ struct GranularConfig
         if (!Consume(cursor, '}') || !Consume(cursor, '}'))
             return false;
         SkipSpace(cursor);
+        if (!(seen & 4096) && parsed.grainDurationVariationPercent > 0.0f)
+            parsed.grainDurationChancePercent = 100.0f;
+        if (!(seen & 8192) && parsed.positionSpreadMs > 0.0f)
+            parsed.positionSpreadChancePercent = 100.0f;
+        if (!(seen & 32768) && (seen & 512))
+            parsed.pitchSpreadChancePercent = std::fmin(100.0f,
+                                                        parsed.pitchSpreadSemitones * (100.0f / 12.0f));
         if (*cursor != '\0' || !parsed.IsValid())
             return false;
         *this = parsed;
